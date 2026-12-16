@@ -232,7 +232,7 @@ describe("releaseManagedTunnelOnShutdown", () => {
         Layer.provide(layerManagedPolicy),
         Layer.provide(ServerSettings.ServerSettingsService.layerTest()),
         Layer.provide(ConnectReachability.layer),
-        Layer.provide(CliTokenManager.layer),
+        Layer.provide(Layer.effect(CliTokenManager.CloudCliTokenManager, CliTokenManager.make)),
         Layer.provide(ExternalLauncher.layer),
         Layer.provide(
           EnvironmentAuth.layer.pipe(

@@ -127,12 +127,21 @@ const layerSeededSecretStore = ServerSecretStore.layer.pipe(
   Layer.orDie,
 );
 
+it.effect("the shipped layer cannot sign in or discover a saved T3 account", () =>
+  Effect.gen(function* () {
+    const tokens = yield* CliTokenManager.CloudCliTokenManager;
+    assert.isFalse(yield* tokens.hasCredential);
+    assert.isTrue(Option.isNone(yield* tokens.getExisting));
+    assert.equal((yield* Effect.flip(tokens.get))._tag, "CloudCliAuthorizationDeniedError");
+  }).pipe(Effect.provide(CliTokenManager.layer)),
+);
+
 const provideRefreshManager = (
   httpClient: HttpClient.HttpClient,
   secrets: Layer.Layer<ServerSecretStore.ServerSecretStore> = layerSeededSecretStore,
 ) =>
   Effect.provide(
-    CliTokenManager.layer.pipe(
+    Layer.effect(CliTokenManager.CloudCliTokenManager, CliTokenManager.make).pipe(
       Layer.provide(
         Layer.mergeAll(
           Layer.succeed(HttpClient.HttpClient, httpClient),

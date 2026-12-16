@@ -1,123 +1,41 @@
-<p align="center">
-  <a href="https://t3.codes">
-    <img src="./assets/prod/t3-black-web-icon-192x192.png" width="80" height="80" alt="T3 Code logo" />
-  </a>
-</p>
+# Harbor Code
 
-<h1 align="center">T3 Code</h1>
+An unofficial Mac fork of [T3 Code](https://github.com/pingdotgg/t3code). Harbor Code is independent of T3 Tools, Inc. This branch supports the local server and its bundled browser interface. The original desktop shell, hosted web client, native phone apps, service installer and release pipelines are outside this build. Do not use those for this privacy setup.
 
-<p align="center">The open-source control plane for coding agents.</p>
+## Start and stop
 
-<p align="center">
-  <a href="https://t3.codes/download"><strong>Download</strong></a> ·
-  <a href="https://apps.apple.com/us/app/t3-code-remote-claude-more/id6787819824">iOS</a> ·
-  <a href="https://play.google.com/store/apps/details?id=com.t3tools.t3code">Android</a> ·
-  <a href="https://app.t3.codes">Web</a> ·
-  <a href="./docs/README.md">Docs</a> ·
-  <a href="https://discord.gg/jn4EGJjrvv">Discord</a>
-</p>
+Double-click **Harbor Code.command** in Finder. Leave its Terminal window open. The launcher opens the local app in your default browser and sends a one-time pairing link through a private pipe. Treat that browser profile as having access to your Mac. If your browser is synced, consider a dedicated profile with sync and untrusted extensions disabled.
 
-<p align="center">
-  <a href="https://t3.codes">
-    <img src="./.github/readme/hero.webp" width="100%" alt="T3 Code on desktop with a finished Claude thread, next to the phone app asking to approve a command from Codex" />
-  </a>
-</p>
+Press **Control-C** in that window to stop. Double-click again to restart. Closing a browser tab alone leaves the server running. If you need a new local pairing, restart the launcher. Only run one instance. The default listener is `127.0.0.1:39831`.
 
-T3 Code runs the coding agents on your machine and gives them one fast interface. Start a thread at your desk, then approve the next step from your phone.
+For a fresh checkout of the **harbor** branch on macOS, run `./harbor/build` first. It downloads Node and pnpm into the ignored `.harbor-tools` directory, installs the locked server and browser dependencies, and builds both. It uses the Mac’s Git and standard command-line tools. Keep enough free space for dependencies and the build. Do not use the upstream GUI installers or the hosted app.
 
-It works with Claude Code, Codex, OpenCode, Grok Build, Antigravity, Kiro, Pi, Muse Code, fx, and any [ACP](./docs/user/providers-acp.md) agent. If an agent is set up on your computer, T3 Code can control it.
+## Data
 
-## What you get
+Harbor uses `~/Library/Application Support/Harbor Code/userdata`. Your original `~/.t3` is separate. For a one-time migration, before the first launch, quit both apps and run `/usr/bin/python3 harbor/import.py` from the checkout. **Skip this if already imported.** It refuses an existing destination. Original project paths still point to the same working folders. Edits there affect your real files.
 
-- **Your subscriptions.** T3 Code does not resell tokens. It drives the agents you are already signed in to.
-- **Every agent in one place.** Change models in the middle of a thread. Let Claude hand a task to Codex.
-- **Desktop, web, and phone.** One server, and every client shows the same threads. There are apps for iOS and Android.
-- **Remote ready.** Run agents on any machine. Connect over your local network, Tailscale, or [T3 Connect](./docs/user/remote-access.md).
-- **Git built in.** Each thread can work in its own worktree. Review the diff, then commit, push, and open a pull request with one button.
-- **Fast.** Performance is a feature here. We measure it, and we treat a dropped frame as a bug.
-- **Open.** Source code is MIT licensed. If you don't like something, fork it under your own branding (see [Trademarks and forks](#trademarks-and-forks)).
+The importer verifies a stable copy of the database, its pending SQLite writes and attachments, then makes a dated backup under `~/Library/Application Support/Harbor Code/Backups`. Keep this private. It contains the original database, including old authentication records. Only the working copy drops old sessions, pending effects, linked environments, schedules and automatic work, and marks unfinished runs interrupted. It does not copy the original settings, logs, secrets directory, browser data or external provider history. The importer targets the reviewed V2 schema and stops on unrecognized versions.
 
-## Install
+## What connects
 
-### Desktop app
+- The Mac serves the page and authenticates devices. Analytics delivery, feedback uploads, cloud sign-in, T3 Connect, relay, remote model-manifest refresh, upstream self-update and network trace, log and metrics exports are disabled in the supported build. Browser connections are limited to the server that served the page. External images, cross-origin previews and using multiple server origins in one tab may fail.
+- AI providers still receive requests, prompts, files and project context through their own tools and accounts. Existing credentials and provider histories may be shared with those tools. Provider discovery, login, model checks and updates, Git hosts, external integrations, and commands run by agents can make connections. The server’s domain checks are a backup for known T3 names, not a firewall for other processes, proxies, direct IP addresses or future domains.
+- Local logs, browser storage and backups may contain private material. Avoid posting logs, credentials or pairing links. Do not point a custom provider or proxy at a T3 service.
 
-[Download T3 Code](https://t3.codes/download) for macOS, Windows, or Linux. You can also use a package manager:
+## Pair an iPhone or another browser
 
-| Platform       | Command                                                              |
-| -------------- | -------------------------------------------------------------------- |
-| macOS          | `brew install --cask t3-code`                                        |
-| Windows        | `winget install T3Tools.T3Code` or `scoop install extras/t3code`     |
-| Arch Linux     | `yay -S t3code-bin`                                                  |
-| Nix            | `nix profile add github:NixOS/nixpkgs/nixos-unstable#t3code`         |
-| Debian, Ubuntu | `.deb` from [Releases](https://github.com/pingdotgg/t3code/releases) |
+Remote access starts off. Use Safari with the page served by your Mac. Do not use the upstream phone app or hosted page.
 
-If you haven't added the Extras bucket, run `scoop bucket add extras` before installing with Scoop.
+1. For another device on a trusted private network, stop the default launcher. Run `./Harbor\ Code.command --lan` from the checkout. This listens on all IPv4 interfaces and filters incoming connections to private networks. A private address alone does not authenticate a client.
+2. On the Mac, use **Settings → Sharing & access** to create a direct pairing link for the reachable Mac address. Open it privately in Safari. A link containing 127.0.0.1 points to the phone itself. Grant only the access you need. A full session can run commands on your Mac.
+3. Revoke paired sessions in the same settings. Stop the server and launch normally to return to Mac-only listening. Stopping the listener alone does not revoke sessions.
 
-### Command line
+Direct LAN uses unencrypted HTTP. A network observer could capture a pairing link, session or prompts. Do not forward port 39831 on a router. Prefer an existing trusted encrypted private network, or an HTTPS reverse proxy restricted to paired devices with WebSocket support. A private VPN such as Tailscale adds software and a network operator. An SSH tunnel can carry traffic through an existing SSH connection and needs a client on the phone. An internet-facing tunnel adds an intermediary and requires careful access controls. The launcher does not install, start or configure any of them.
 
-This installs the `t3` command. Run `t3` to start the server and open the web app.
+## Get updates safely
 
-```bash
-curl -fsSL https://t3.codes/install.sh | sh
-```
+- **origin** is your GitHub fork. **upstream** is the original repository. **main** tracks the original code. **harbor** contains the privacy changes.
+- Double-click **Sync Upstream.command** to download the latest original code and fast-forward the fork’s main branch. The script is configured for this checkout’s GitHub owner. It stops if the histories diverge. It does not replace your installed build or run new upstream code.
+- To adopt these changes, ask Codex to merge `upstream/main` into `harbor`, inspect new network paths, repeat the privacy and pairing tests, run `./harbor/build` and push `harbor` to `origin`. Avoid automatic merges of unreviewed code. A clean Git merge alone cannot verify privacy.
 
-On Windows, in PowerShell:
-
-```powershell
-irm https://t3.codes/install.ps1 | iex
-```
-
-To try it once without an install, run `npx t3@latest`.
-
-### Phone
-
-Get the app from the [App Store](https://apps.apple.com/us/app/t3-code-remote-claude-more/id6787819824) or [Google Play](https://play.google.com/store/apps/details?id=com.t3tools.t3code). Then follow [remote access](./docs/user/remote-access.md) to connect it to your computer.
-
-### Sign in to an agent
-
-T3 Code needs one agent that is installed and signed in. For example, install [Claude Code](https://claude.com/product/claude-code) and run `claude auth login`, or install [Codex CLI](https://developers.openai.com/codex/cli) and run `codex login`.
-
-[Provider setup](./docs/user/install.md#providers) has the steps for each agent. [Install T3 Code](./docs/user/install.md) covers nightly builds, AppImage, WSL, and NixOS.
-
-## "Wait, what are you selling me?"
-
-Nothing. We built T3 Code because we wanted the best possible development experience with agents. We were inspired by existing solutions like the Codex desktop app, Conductor, Claude Desktop and Cursor Glass, but none met our bar.
-
-We wanted something performant, remote-ready, and truly open. If we ever go the wrong direction, we want you to have everything you need to fork the source code and build the tool that you want, under your own name and branding.
-
-## Documentation
-
-- [Install and first run](./docs/user/install.md)
-- [Remote access from a phone or another machine](./docs/user/remote-access.md)
-- [Permission modes](./docs/user/permission-modes.md)
-- [Source control](./docs/user/source-control.md)
-- [Connect outside agents over MCP](./docs/user/outside-agents.md)
-- [FAQ](./docs/user/faq.md)
-
-[All docs](./docs/README.md) has the full list.
-
-## Contributing
-
-We have limited review capacity. Small, focused fixes are the most likely to be merged. Features need an approved discussion first.
-
-- Read [CONTRIBUTING.md](./CONTRIBUTING.md) before you report a bug or open a pull request.
-- Put feature requests in [Ideas](https://github.com/pingdotgg/t3code/discussions/categories/ideas).
-- Build from source with the [development runbook](./docs/operations/00_development.md#first-checkout). The [architecture overview](./docs/internals/01_architecture.md) explains how it works.
-- Get help in [Discord](https://discord.gg/jn4EGJjrvv).
-
-## License
-
-The source code in this repository is licensed under the [MIT License](./LICENSE).
-
-## Trademarks and forks
-
-The MIT license applies **only to the source code**. It does not grant any rights to T3 Tools, Inc.'s trademarks, branding, or trade dress, including the **T3 Code** name, wordmark, logos, and application icons.
-
-If you fork, redistribute, or build on T3 Code's source code:
-
-- **Use your own branding.** Replace the T3 Code name, wordmark, logos, and application icons in any public fork, redistributed build, website, package, or app store listing.
-- **Be explicitly clear that your project is unofficial.** Do not use the T3 Code name, wordmark, logo, or branding in your own projects without making it unmistakably clear that your project is unofficial and not affiliated with or endorsed by T3 Tools, Inc.
-
-Using our name, wordmark, logo, or branding in a way that suggests official status or affiliation is trademark infringement and unlawful. **Any project indicating or implying that it is an official version of T3 Code when it is not will be pursued to the full extent of the law.**
-
-See [TRADEMARK.md](./TRADEMARK.md) for the full trademark and branding policy.
+The upstream [MIT license](LICENSE) and [branding policy](TRADEMARK.md) remain in the repository.

@@ -1,0 +1,28 @@
+#!/bin/zsh -f
+set -eu
+cd "${0:A:h:h}"
+export PATH="$PWD/.harbor-tools/node/bin:$PWD/.harbor-tools/node_modules/.bin:$PWD/node_modules/.bin:$PATH"
+export CI=true VITE_PLUS_TELEMETRY=0 T3CODE_WEB_SOURCEMAP=false
+if [[ ! -x .harbor-tools/node/bin/node ]]; then
+  arch=$(uname -m)
+  [[ $arch == x86_64 ]] && arch=x64
+  version=$(sed -nE 's/.*"node": "([0-9.]+)".*/\1/p' package.json)
+  name="node-v$version-darwin-$arch.tar.gz"
+  url="https://nodejs.org/dist/v$version"
+  mkdir -p .harbor-tools/node
+  (
+    cd .harbor-tools
+    curl -fsSLO "$url/$name"
+    curl -fsSL "$url/SHASUMS256.txt" | grep "  $name$" | shasum -a 256 -c -
+    tar -xf "$name" -C node --strip-components 1
+  )
+fi
+node -e 'if (require("./package.json").engines.node !== process.versions.node) throw Error("Check Node version after upstream changes")'
+if [[ ! -x .harbor-tools/node_modules/.bin/pnpm ]]; then
+  npm install --prefix .harbor-tools --no-save --ignore-scripts --no-fund --no-audit "$(node -p 'require("./package.json").packageManager')"
+fi
+pnpm --filter t3... --filter @t3tools/monorepo --filter @t3tools/scripts --filter './oxlint-plugin-t3code' install --frozen-lockfile --ignore-scripts
+(cd apps/web && vp build)
+(cd apps/server && vp pack)
+mv apps/web/dist apps/server/dist/client
+echo "Built Harbor Code. Open Harbor Code.command to start."

@@ -109,6 +109,7 @@ import {
   ProjectWriteFileError,
   ProjectMutationError,
   ProviderUploadFeedbackError,
+  ServerPrepareTriageError,
   ProviderSetupError,
   RelayClientInstallFailedError,
   type RelayClientInstallProgressEvent,
@@ -312,7 +313,6 @@ import { commandFeatureUsage, featureUsage } from "./telemetry/FeatureUsage.ts";
 import type { TelemetryOwner } from "./telemetry/Identify.ts";
 import * as UsageService from "./usage/UsageService.ts";
 import * as TraceDiagnostics from "./diagnostics/TraceDiagnostics.ts";
-import * as TriageService from "./triage/TriageService.ts";
 import * as PullRequestService from "./pullRequest/PullRequestService.ts";
 import * as IssueService from "./issue/IssueService.ts";
 import * as ThreadIssueService from "./orchestration-v2/ThreadIssueService.ts";
@@ -323,7 +323,6 @@ import { pullRequestSyncKey } from "./pullRequest/pullRequestSyncKey.ts";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as PullRequestSyncReactor from "./orchestration-v2/PullRequestSyncReactor.ts";
 import * as SourceControlDiscovery from "./sourceControl/SourceControlDiscovery.ts";
-import * as OtlpEndpointCheck from "./observability/OtlpEndpointCheck.ts";
 import * as TextGenerators from "./textGeneration/TextGenerators.ts";
 import * as SourceControlRepositoryService from "./sourceControl/SourceControlRepositoryService.ts";
 import * as SourceControlSignIn from "./sourceControl/SourceControlSignIn.ts";
@@ -356,7 +355,6 @@ import * as UsageLimitSources from "./usage/UsageLimitSources.ts";
 import { requestUrl } from "./requestUrl.ts";
 
 const CONFIG_DISCOVERY_TIMEOUT = Duration.seconds(5);
-const isProviderUploadFeedbackError = Schema.is(ProviderUploadFeedbackError);
 const isOrchestratorThreadAlreadyExistsError = Schema.is(
   Orchestrator.OrchestratorThreadAlreadyExistsError,
 );
@@ -3370,7 +3368,6 @@ const layerWsRpc = (
         const threadWorkspace = yield* ThreadWorkspaceService.ThreadWorkspaceService;
         const threadSearch = yield* ThreadSearch.ThreadSearch;
 
-        const providerSessionsV2 = yield* ProviderSessionManager.ProviderSessionManagerV2;
         const mcpAppRequests = yield* McpAppRequests.McpAppRequests;
         const mcpSignIn = yield* McpSignIn.McpSignIn;
         const agentMcpServers = yield* AgentMcpServers.AgentMcpServers;
@@ -3460,7 +3457,6 @@ const layerWsRpc = (
         const usageLimitSources = yield* UsageLimitSources.UsageLimitSources;
         const sourceControlDiscovery = yield* SourceControlDiscovery.SourceControlDiscovery;
         const secretCheck = yield* SecretCheck.SecretCheck;
-        const otlpEndpointCheck = yield* OtlpEndpointCheck.OtlpEndpointCheck;
         const textGenerators = yield* TextGenerators.TextGenerators;
         const sourceControlRepositories =
           yield* SourceControlRepositoryService.SourceControlRepositoryService;
@@ -3472,7 +3468,6 @@ const layerWsRpc = (
           true,
         );
         const processDiagnostics = yield* ProcessDiagnostics.ProcessDiagnostics;
-        const triage = yield* TriageService.TriageService;
         const hostResources = yield* HostResources.HostResources;
         const processResourceMonitor = yield* ProcessResourceMonitor.ProcessResourceMonitor;
         const relayClient = yield* RelayClient.RelayClient;
@@ -4146,53 +4141,12 @@ const layerWsRpc = (
           [WS_METHODS.mcpGatewaySignInStart]: (input) => mcpSignIn.gatewaySignInStart(input),
           [WS_METHODS.mcpGatewaySignInComplete]: (input) => mcpSignIn.gatewaySignInComplete(input),
           [WS_METHODS.mcpGatewaySignOut]: (input) => mcpSignIn.gatewaySignOut(input),
-          [WS_METHODS.providerUploadFeedback]:
-            /* Request instrumentation already owns the span; keep this helper in that context. */
-            Effect.fnUntraced(
-              function* (input) {
-                const projection = yield* threadManagement.getThreadRecords(input.threadId, [
-                  "providerThreads",
-                ]);
-                const providerThread =
-                  projection.providerThreads.find(
-                    (candidate) => candidate.id === projection.thread.activeProviderThreadId,
-                  ) ?? projection.providerThreads.at(-1);
-                const providerSessionId = providerThread?.providerSessionId ?? null;
-                if (providerThread === undefined || providerSessionId === null) {
-                  return yield* new ProviderUploadFeedbackError({
-                    threadId: input.threadId,
-                    cause: "No provider session has run in this thread yet.",
-                  });
-                }
-                const runtime = Option.getOrNull(yield* providerSessionsV2.get(providerSessionId));
-                if (runtime === null) {
-                  return yield* new ProviderUploadFeedbackError({
-                    threadId: input.threadId,
-                    cause: "The provider session is no longer running. Send a message first.",
-                  });
-                }
-                if (runtime.uploadFeedback === undefined) {
-                  return yield* new ProviderUploadFeedbackError({
-                    threadId: input.threadId,
-                    cause: `Provider '${runtime.driver}' does not support feedback uploads.`,
-                  });
-                }
-                return yield* runtime.uploadFeedback({
-                  providerThread,
-                  ...(input.reason === undefined ? {} : { reason: input.reason }),
-                });
-              },
-              (effect, input) =>
-                effect.pipe(
-                  Effect.mapError((cause) =>
-                    isProviderUploadFeedbackError(cause)
-                      ? cause
-                      : new ProviderUploadFeedbackError({
-                          threadId: input.threadId,
-                          cause,
-                        }),
-                  ),
-                ),
+          [WS_METHODS.providerUploadFeedback]: (input) =>
+            Effect.fail(
+              new ProviderUploadFeedbackError({
+                threadId: input.threadId,
+                cause: "Feedback uploads are disabled in Harbor Code.",
+              }),
             ),
           [WS_METHODS.serverUpdateProvider]: (input) =>
             providerMaintenanceRunner.updateProvider(input),
@@ -4362,9 +4316,15 @@ const layerWsRpc = (
             processResourceMonitor.readHistory(input),
           [WS_METHODS.serverGetUsageSummary]: (input) => usage.readSummary(input),
           [WS_METHODS.serverRefreshUsageRates]: (_input) => usage.refreshRates,
-          [WS_METHODS.serverCheckOtlpEndpoint]: (input) => otlpEndpointCheck.check(input),
+          [WS_METHODS.serverCheckOtlpEndpoint]: () =>
+            Effect.succeed({ _tag: "Unreachable" as const, timedOut: false }),
           [WS_METHODS.serverListTextGeneratorModels]: (input) => textGenerators.listModels(input),
-          [WS_METHODS.serverPrepareTriage]: (input) => triage.prepare(input),
+          [WS_METHODS.serverPrepareTriage]: () =>
+            Effect.fail(
+              new ServerPrepareTriageError({
+                cause: "Upstream triage is disabled in Harbor Code.",
+              }),
+            ),
           [WS_METHODS.serverSignalProcess]: (input) => processDiagnostics.signal(input),
           [WS_METHODS.cloudGetRelayClientStatus]: (_input) => relayClient.resolve,
           [WS_METHODS.cloudInstallRelayClient]: (_input) =>
@@ -5195,7 +5155,6 @@ export const layer = Layer.unwrap(
               Layer.provide(
                 Layer.succeed(IssueTrackerConnections.IssueTrackerConnections, issueTrackers),
               ),
-              Layer.provide(OtlpEndpointCheck.layer),
               Layer.provide(
                 Layer.succeed(
                   PullRequestReviewGuideService.PullRequestReviewGuideService,

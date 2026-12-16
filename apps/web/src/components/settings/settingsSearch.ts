@@ -1136,7 +1136,7 @@ const SETTINGS_SEARCH_ITEMS = [
     id: "mobile-app",
     title: msg("Mobile app"),
     to: "/settings/about",
-    searchTerms: [msg("phone tablet iPhone iPad iOS Android App Store Google Play QR")],
+    searchTerms: [msg("phone tablet iPhone iPad iOS Android Safari pairing QR")],
   },
   {
     id: "welcome-page",
@@ -1150,14 +1150,6 @@ const SETTINGS_SEARCH_ITEMS = [
     title: msg("Privacy policy"),
     to: "/settings/about",
     searchTerms: [msg("Legal"), msg("telemetry analytics usage data tracking legal opt out")],
-  },
-  {
-    id: "telemetry-export",
-    title: msg("OpenTelemetry export"),
-    to: "/settings/diagnostics",
-    targetId: "telemetry-export",
-    scope: "environment",
-    searchTerms: [msg("OTel OTLP telemetry export endpoints logs traces metrics Grafana")],
   },
   {
     id: "diagnostics",

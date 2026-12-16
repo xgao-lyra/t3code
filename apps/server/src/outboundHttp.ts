@@ -81,3 +81,53 @@ export function extendConnectionAttemptTimeout(): void {
     Math.max(NodeNet.getDefaultAutoSelectFamilyAttemptTimeout(), 1_000),
   );
 }
+
+// Defense in depth for built-in fetch, HTTP clients and WebSocket connections.
+// Provider CLIs run in their own processes. This is not an OS firewall.
+const harborBlockedSuffixes = [
+  "t3.codes",
+  "t3.tools",
+  "t3.chat",
+  "t3.gg",
+  "t3code.com",
+  "ping.gg",
+  "t3coderelay.com",
+  "t3code.cloud",
+  "t3.app",
+];
+
+export function isHarborBlockedHost(host: unknown): boolean {
+  if (typeof host !== "string") return false;
+  const name = host.toLowerCase().replace(/\.+$/u, "");
+  return harborBlockedSuffixes.some((suffix) => name === suffix || name.endsWith("." + suffix));
+}
+
+export function protectHarborConnections(): void {
+  const sockets = NodeNet.Socket.prototype;
+  sockets.connect = new Proxy(sockets.connect, {
+    apply(connect, socket: NodeNet.Socket, args: unknown[]) {
+      // net.connect normalizes to [options, callback]. TLS also calls connect(options).
+      const first = args[0];
+      const options: unknown = Array.isArray(first) ? first[0] : first;
+      const host =
+        typeof options === "object" && options !== null && "host" in options
+          ? options.host
+          : args[1];
+      const sni =
+        typeof options === "object" && options !== null && "servername" in options
+          ? options.servername
+          : undefined;
+      if (isHarborBlockedHost(host) || isHarborBlockedHost(sni)) {
+        return socket.destroy(new Error("Harbor Code blocked a T3 service"));
+      }
+      return Reflect.apply(connect, socket, args);
+    },
+  });
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
+    if (isHarborBlockedHost(url.hostname)) throw new Error("Harbor Code blocked a T3 service");
+    // oxlint-disable-next-line effecttsgo/global-fetch -- Wrap the native transport used by SDKs before the Effect runtime loads.
+    return originalFetch(input, init);
+  };
+}

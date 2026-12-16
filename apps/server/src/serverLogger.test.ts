@@ -144,7 +144,7 @@ describe("ServerLoggerLive", () => {
       Effect.andThen(logBrowserAutoOpenUnavailable),
     );
 
-    it.effect("prints the full URL but keeps its token out of exported log records", () =>
+    it.effect("keeps the token out of stdout and exported log records", () =>
       Effect.gen(function* () {
         const { bodies } = yield* logInSpanThrough(
           { otlpLogsUrl: "https://collector.example.com/v1/logs" },
@@ -155,11 +155,11 @@ describe("ServerLoggerLive", () => {
         assert.include(body, "Authentication required");
         assert.notInclude(body, pairingToken);
         const printed = yield* printedLines;
-        assert.isTrue(printed.some((line) => line.trim() === `pairingUrl: ${pairingUrl}`));
+        assert.notInclude(printed.join(" "), pairingToken);
       }).pipe(Effect.provide(TestConsole.layer)),
     );
 
-    it.effect("prints the pairing URL and opens the browser on the server's own URL", () =>
+    it.effect("opens only the server's own URL", () =>
       Effect.gen(function* () {
         const launched: Array<string> = [];
         let issuedPairingUrl: string | undefined;
@@ -202,7 +202,7 @@ describe("ServerLoggerLive", () => {
         assert.isDefined(issuedPairingUrl);
         assert.isTrue(issuedPairingUrl.startsWith("http://localhost:3773/pair#token="));
         const printed = yield* printedLines;
-        assert.isTrue(printed.some((line) => line.trim() === `pairingUrl: ${issuedPairingUrl}`));
+        assert.notInclude(printed.join(" "), issuedPairingUrl);
       }).pipe(Effect.provide(TestConsole.layer)),
     );
 

@@ -13,8 +13,12 @@ export async function runCliCommand() {
   }
   // Install the socket guards before importing code that can open outbound connections.
   // Fast paths such as the Cursor SDK worker never reach runCli, so they need these here too.
-  const { extendConnectionAttemptTimeout, ignoreMacosTypeOfServiceEinval } =
-    await import("./outboundHttp.ts");
+  const {
+    protectHarborConnections,
+    extendConnectionAttemptTimeout,
+    ignoreMacosTypeOfServiceEinval,
+  } = await import("./outboundHttp.ts");
+  protectHarborConnections();
   ignoreMacosTypeOfServiceEinval();
   extendConnectionAttemptTimeout();
   if (command === "__remove-worktree-contents") {
@@ -31,11 +35,6 @@ export async function runCliCommand() {
       // Exit 2 identifies document rejections; OS and process failures remain retryable.
       process.exitCode = 2;
     }
-  } else if (command === "__service-preflight") {
-    // The launcher checks the staged runtime again on the user's restart path.
-    enableCliCompileCache();
-    const { runServicePreflightCli } = await import("./cli/servicePreflight.ts");
-    runServicePreflightCli(process.argv.slice(3));
   } else if (command === "__managed-chatgpt-token") {
     const { runManagedChatGptTokenCli } = await import("./cli/managedChatGptToken.ts");
     await runManagedChatGptTokenCli(process.argv.slice(3));

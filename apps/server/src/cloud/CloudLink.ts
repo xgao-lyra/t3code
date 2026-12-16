@@ -1469,6 +1469,7 @@ const make = Effect.fn("CloudLink.make")(function* (options?: {
         }),
       );
       if (
+        ManagedLimits.allowsConnect(managedPolicy) &&
         result.hostRequest !== null &&
         HostEnrollment.isActiveHostRequestStatus(result.hostRequest.status)
       ) {

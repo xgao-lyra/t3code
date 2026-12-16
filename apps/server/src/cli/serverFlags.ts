@@ -23,14 +23,12 @@ const hostFlag = Flag.String("host").pipe(
   Flag.optional,
 );
 export const baseDirFlag = Flag.String("base-dir").pipe(
-  Flag.withDescription(
-    "Explicit T3 Code data directory; runtime state is stored under userdata (equivalent to T3CODE_HOME).",
-  ),
+  Flag.withDescription("Harbor Code data directory. Runtime state is stored under userdata."),
   Flag.optional,
 );
 export const devUrlFlag = Flag.String("dev-url").pipe(
   Flag.withSchema(Schema.URLFromString),
-  Flag.withDescription("Dev web URL to proxy/redirect to (equivalent to VITE_DEV_SERVER_URL)."),
+  Flag.withDescription("Dev web URL to proxy/redirect to."),
   Flag.optional,
 );
 const noBrowserFlag = Flag.Boolean("no-browser").pipe(
@@ -67,9 +65,7 @@ const tailscaleServePortFlag = Flag.Int("tailscale-serve-port").pipe(
   Flag.optional,
 );
 const lanFlag = Flag.Boolean("lan").pipe(
-  Flag.withDescription(
-    "Accept connections from your local network and tailnet, not only this machine (equivalent to T3CODE_LAN).",
-  ),
+  Flag.withDescription("Accept paired devices on private networks, including a tailnet."),
   Flag.optional,
 );
 

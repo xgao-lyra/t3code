@@ -27,8 +27,8 @@ it.effect("root help stubs describe each subcommand like the subcommand itself",
           description,
           shortDescription,
         }));
-    const stubs = describe(yield* makeCli({ args: [], cloudEnabled: true }));
-    const loaded = describe(yield* makeCli({ cloudEnabled: true }));
+    const stubs = describe(yield* makeCli({ args: [] }));
+    const loaded = describe(yield* makeCli());
     assert.deepStrictEqual(stubs, loaded);
   }),
 );
@@ -36,25 +36,30 @@ it.effect("root help stubs describe each subcommand like the subcommand itself",
 it.effect("makeCli eagerly loads real subcommands for --wizard=true", () =>
   Effect.gen(function* () {
     const cli = yield* makeCli({ args: ["--wizard=true"] });
-    const serviceSubcommand = cli.subcommands
+    const authSubcommand = cli.subcommands
       .flatMap((group) => group.commands)
-      .find((command) => command.name === "service");
-    assert.isDefined(serviceSubcommand);
-    const nestedNames = serviceSubcommand.subcommands.flatMap((group) =>
+      .find((command) => command.name === "auth");
+    assert.isDefined(authSubcommand);
+    const nestedNames = authSubcommand.subcommands.flatMap((group) =>
       group.commands.map((command) => command.name),
     );
-    assert.include(nestedNames, "status");
-    assert.include(nestedNames, "install");
+    assert.include(nestedNames, "session");
+    assert.include(nestedNames, "pairing");
+    assert.notInclude(nestedNames, "connect-device");
+    const names = cli.subcommands.flatMap((group) => group.commands.map((command) => command.name));
+    for (const name of ["up", "service", "update", "install", "uninstall", "feedback", "triage"]) {
+      assert.notInclude(names, name);
+    }
   }),
 );
 
-it.effect("runCliWith renders full subcommand help for `t3 --help true service`", () =>
+it.effect("runCliWith renders full subcommand help for `t3 --help true auth`", () =>
   Effect.gen(function* () {
-    yield* runCliWith(["--help", "true", "service"], { version: "0.0.0" });
+    yield* runCliWith(["--help", "true", "auth"], { version: "0.0.0" });
     const output = (yield* TestConsole.logLines).map(String).join("\n");
 
-    assert.include(output, "t3 service");
-    assert.include(output, "install");
-    assert.include(output, "status");
+    assert.include(output, "t3 auth");
+    assert.include(output, "pairing");
+    assert.include(output, "session");
   }).pipe(Effect.provide(Layer.merge(CliTestLayer, Layer.fresh(TestConsole.layer)))),
 );

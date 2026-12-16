@@ -648,4 +648,15 @@ export const make = Effect.gen(function* () {
   return CloudCliTokenManager.of({ get, getExisting, hasCredential, store, clear });
 });
 
-export const layer = Layer.effect(CloudCliTokenManager, make);
+export const layer = Layer.succeed(
+  CloudCliTokenManager,
+  CloudCliTokenManager.of({
+    get: Effect.fail(new CloudCliAuthorizationDeniedError()),
+    getExisting: Effect.succeedNone,
+    hasCredential: Effect.succeed(false),
+    store: Effect.fn("CloudCliTokenManager.store")(() =>
+      Effect.fail(new CloudCliAuthorizationDeniedError()),
+    ),
+    clear: Effect.void,
+  }),
+);

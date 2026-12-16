@@ -1,7 +1,6 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NetService from "@t3tools/shared/Net";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
@@ -21,26 +20,17 @@ import type { claudeHistoryCommand } from "./cli/claudeHistory.ts";
 import type { mcpCommand } from "./cli/connect.ts";
 import type { doctorCommand } from "./cli/doctor.ts";
 import type { environmentCommand } from "./cli/environment.ts";
-import type { feedbackCommand } from "./cli/feedback.ts";
-import type { installCommand } from "./cli/install.ts";
 import type { pairCommand } from "./cli/pair.ts";
 import type { policyCommand } from "./cli/policy.ts";
 import type { projectCommand } from "./cli/project.ts";
 import type { serveCommand, startCommand } from "./cli/serverCommand.ts";
 import { sharedServerCommandFlags } from "./cli/serverFlags.ts";
-import type { serviceCommand } from "./cli/service.ts";
-import type { servicePreflightCommand } from "./cli/servicePreflight.ts";
 import type { speechWorkerCommand } from "./cli/speechWorker.ts";
 import type { sshHelperCommand } from "./cli/sshHelper.ts";
 import type { themeCommand } from "./cli/theme.ts";
 import type { threadCommand } from "./cli/thread.ts";
 import type { traceCommand } from "./cli/trace.ts";
-import type { triageCommand } from "./cli/triage.ts";
-import type { uninstallCommand } from "./cli/uninstall.ts";
-import type { connectCommand, statusCommand, upCommand } from "./cli/up.ts";
-import type { updateCommand } from "./cli/update.ts";
 import type { workflowCommand } from "./cli/workflow.ts";
-import { hasCloudPublicConfig } from "./cloud/hasCloudPublicConfig.ts";
 import { extendConnectionAttemptTimeout, keepOutboundFetchOnHttp1 } from "./outboundHttp.ts";
 
 const layerCliRuntime = Layer.mergeAll(
@@ -51,7 +41,7 @@ const layerCliRuntime = Layer.mergeAll(
 );
 
 const connectPublicConfigMissingMessage =
-  "T3 Connect commands are unavailable: this build is missing T3 Connect public configuration.";
+  "Harbor Code disables T3 Connect. Pair a device directly with your server.";
 
 class ConnectPublicConfigMissingError extends CliError.UserError {
   override get message() {
@@ -62,7 +52,7 @@ class ConnectPublicConfigMissingError extends CliError.UserError {
 const connectUnavailableCommand = Command.make("connect", {
   command: Argument.String("command").pipe(Argument.variadic),
 }).pipe(
-  Command.withDescription("T3 Connect is unavailable in builds without public configuration."),
+  Command.withDescription("T3 Connect is disabled in Harbor Code."),
   Command.unlisted,
   Command.withHandler(() =>
     Effect.fail(
@@ -78,19 +68,6 @@ const helpCommand = Command.make("help").pipe(
   Command.withDescription("Show command help."),
   Command.withHandler(() =>
     Effect.fail(new CliError.ShowHelp({ commandPath: ["t3"], errors: [] })),
-  ),
-);
-
-// bin.ts runs the bare service invocation; this keeps flags and help working like other commands.
-const serviceLauncherCommand = Command.make("__service-launcher").pipe(
-  Command.unlisted,
-  // The launcher owns shutdown until its child exits; `runMain` would interrupt that shutdown.
-  Command.withHandler(() =>
-    Effect.promise(() => import("./cli/serviceLauncher.ts")).pipe(
-      Effect.flatMap(({ runServiceLauncherCli }) =>
-        Effect.sync(() => void runServiceLauncherCli()),
-      ),
-    ),
   ),
 );
 
@@ -124,25 +101,14 @@ type LoadedCliSubcommand =
   | typeof browserCommand
   | typeof projectCommand
   | typeof threadCommand
-  | typeof feedbackCommand
   | typeof workflowCommand
-  | typeof upCommand
-  | typeof statusCommand
-  | typeof serviceCommand
-  | typeof updateCommand
-  | typeof installCommand
-  | typeof uninstallCommand
-  | typeof serviceLauncherCommand
   | typeof claudeHistoryCommand
   | typeof speechWorkerCommand
   | typeof sshHelperCommand
-  | typeof servicePreflightCommand
   | typeof themeCommand
   | typeof traceCommand
   | typeof doctorCommand
   | typeof policyCommand
-  | typeof triageCommand
-  | typeof connectCommand
   | typeof connectUnavailableCommand;
 
 type CliSubcommand = LoadedCliSubcommand | ReturnType<typeof makeSubcommandStub>;
@@ -155,9 +121,7 @@ interface LazySubcommandDescriptor {
   readonly load: () => Promise<LoadedCliSubcommand>;
 }
 
-function makeSubcommandEntries(
-  cloudEnabled: boolean,
-): ReadonlyArray<CliSubcommand | LazySubcommandDescriptor> {
+function makeSubcommandEntries(): ReadonlyArray<CliSubcommand | LazySubcommandDescriptor> {
   return [
     helpCommand,
     {
@@ -180,9 +144,9 @@ function makeSubcommandEntries(
     },
     {
       name: "serve",
-      shortDescription: "Run T3 Code in this terminal, with no browser.",
+      shortDescription: "Run Harbor Code in this terminal, with no browser.",
       description:
-        "Run T3 Code in this terminal without opening a browser, and print pairing details. The background service runs this too, without printing them: pair with `t3 pair`. To set up access from your other devices, run `t3 up`.",
+        "Run Harbor Code without opening a browser. Bind to this Mac by default. Use --lan only on a trusted private network.",
       load: () => import("./cli/serverCommand.ts").then((m) => m.serveCommand),
     },
     {
@@ -227,51 +191,10 @@ function makeSubcommandEntries(
       load: () => import("./cli/thread.ts").then((m) => m.threadCommand),
     },
     {
-      name: "feedback",
-      description:
-        "Send feedback about T3 Code to the T3 team. Needs Agent feedback set to Automatic in Settings > Labs; to approve a report first, ask your agent in a thread.",
-      load: () => import("./cli/feedback.ts").then((m) => m.feedbackCommand),
-    },
-    {
       name: "workflow",
       description: "Start, inspect and steer durable workflow runs on the running server.",
       load: () => import("./cli/workflow.ts").then((m) => m.workflowCommand),
     },
-    {
-      name: "up",
-      shortDescription: "Set up remote access and the T3 Code background service.",
-      description:
-        "Set up remote access and the T3 Code background service. Access flags skip the question, and routes not named keep their settings. Without a terminal, a needed restart runs without asking and stops running agent turns.",
-      load: () => import("./cli/up.ts").then((m) => m.upCommand),
-    },
-    {
-      name: "status",
-      description: "Show service setup and remote access settings.",
-      load: () => import("./cli/up.ts").then((m) => m.statusCommand),
-    },
-    {
-      name: "service",
-      description: "Manage the T3 Code background service.",
-      load: () => import("./cli/service.ts").then((m) => m.serviceCommand),
-    },
-    {
-      name: "update",
-      description:
-        "Download a newer t3 and switch this machine to it, including the background service when one is installed.",
-      load: () => import("./cli/update.ts").then((m) => m.updateCommand),
-    },
-    {
-      name: "install",
-      description: "Install this version as the `t3` command.",
-      load: () => import("./cli/install.ts").then((m) => m.installCommand),
-    },
-    {
-      name: "uninstall",
-      description:
-        "Remove t3 from this machine: the background service, the launcher, and every downloaded version. Your projects and threads are kept.",
-      load: () => import("./cli/uninstall.ts").then((m) => m.uninstallCommand),
-    },
-    serviceLauncherCommand,
     {
       name: "__claude-history",
       unlisted: true,
@@ -286,11 +209,6 @@ function makeSubcommandEntries(
       name: "__ssh-helper",
       unlisted: true,
       load: () => import("./cli/sshHelper.ts").then((m) => m.sshHelperCommand),
-    },
-    {
-      name: "__service-preflight",
-      unlisted: true,
-      load: () => import("./cli/servicePreflight.ts").then((m) => m.servicePreflightCommand),
     },
     {
       name: "theme",
@@ -313,20 +231,7 @@ function makeSubcommandEntries(
       description: "Inspect the administrator's managed policy.",
       load: () => import("./cli/policy.ts").then((m) => m.policyCommand),
     },
-    {
-      name: "triage",
-      description:
-        "Investigate a T3 Code problem on this machine with Claude Code, Codex, or Antigravity, and help file a good issue.",
-      load: () => import("./cli/triage.ts").then((m) => m.triageCommand),
-    },
-    cloudEnabled
-      ? {
-          name: "connect",
-          description:
-            "Set up T3 Connect for this machine. Same as `t3 up --connect`. With --for, ask a signed-in device to add it instead of signing in here.",
-          load: () => import("./cli/up.ts").then((m) => m.connectCommand),
-        }
-      : connectUnavailableCommand,
+    connectUnavailableCommand,
   ];
 }
 
@@ -345,13 +250,11 @@ function subcommandsToLoad(args: ReadonlyArray<string>): "all" | ReadonlySet<str
 }
 
 async function buildCli({
-  cloudEnabled = hasCloudPublicConfig,
   args,
 }: {
-  readonly cloudEnabled?: boolean;
   readonly args?: ReadonlyArray<string>;
 } = {}) {
-  const entries = makeSubcommandEntries(cloudEnabled);
+  const entries = makeSubcommandEntries();
   const selection = args === undefined ? "all" : subcommandsToLoad(args);
 
   const subcommands: ReadonlyArray<CliSubcommand> = await Promise.all(
@@ -371,7 +274,7 @@ async function buildCli({
 
   return Command.make("t3", { ...sharedServerCommandFlags }).pipe(
     Command.withDescription(
-      "Run T3 Code in this terminal and open it in your browser. To use it from your other devices, run `t3 up`.",
+      "Run Harbor Code in this terminal and open it in your browser. Use --lan only for direct pairing on a trusted private network.",
     ),
     Command.withHandler((flags) =>
       Effect.promise(() => import("./cli/serverCommand.ts")).pipe(
@@ -382,18 +285,12 @@ async function buildCli({
   );
 }
 
-export const makeCli = (options?: {
-  readonly cloudEnabled?: boolean;
-  readonly args?: ReadonlyArray<string>;
-}) => Effect.promise(() => buildCli(options));
+export const makeCli = (options?: { readonly args?: ReadonlyArray<string> }) =>
+  Effect.promise(() => buildCli(options));
 
-export const runCliWith = (
-  args: ReadonlyArray<string>,
-  options?: { readonly version?: string; readonly cloudEnabled?: boolean },
-) =>
+export const runCliWith = (args: ReadonlyArray<string>, options?: { readonly version?: string }) =>
   makeCli({
     args,
-    ...(options?.cloudEnabled === undefined ? {} : { cloudEnabled: options.cloudEnabled }),
   }).pipe(
     Effect.flatMap((command) =>
       Command.runWith(command, { version: options?.version ?? packageJson.version })(args),
@@ -404,38 +301,8 @@ export function runCli() {
   extendConnectionAttemptTimeout();
   keepOutboundFetchOnHttp1();
   const args = process.argv.slice(2);
-  // A child started over IPC (a service launcher) has no one to answer.
-  const interactive =
-    Boolean(process.stdin.isTTY && process.stdout.isTTY) && process.send === undefined;
-  const maybeOfferInstall = !interactive
-    ? Effect.succeed(true)
-    : Effect.flatMap(HostProcess.Environment, (env) =>
-        env.CI || env.SUDO_USER
-          ? Effect.succeed(true)
-          : Effect.promise(() => import("./cli/install.ts")).pipe(
-              Effect.flatMap(({ confirmCliInstall, inTerminalForeground, offerCliInstall }) =>
-                offerCliInstall({
-                  args,
-                  interactive,
-                  foreground: inTerminalForeground,
-                  confirm: confirmCliInstall,
-                }),
-              ),
-            ),
-      );
-
-  maybeOfferInstall.pipe(
-    // The offer handles its own errors; even an unexpected defect must not stop the command.
-    Effect.catchDefect(() => Effect.succeed(true)),
-    Effect.flatMap((proceed) =>
-      proceed
-        ? makeCli({ args }).pipe(
-            Effect.flatMap((command) => Command.run(command, { version: packageJson.version })),
-          )
-        : Effect.sync(() => {
-            process.exitCode = 130;
-          }),
-    ),
+  makeCli({ args }).pipe(
+    Effect.flatMap((command) => Command.run(command, { version: packageJson.version })),
     Effect.scoped,
     Effect.provide(layerCliRuntime),
     // runMain reports a fatal error with console.log, which corrupts `--json` output on stdout.

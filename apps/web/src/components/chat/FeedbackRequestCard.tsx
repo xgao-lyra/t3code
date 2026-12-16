@@ -1,33 +1,18 @@
 import { T, msg, useMessages } from "gt-react";
-import { pipe } from "effect/Function";
 import {
-  feedbackCardPreview,
-  feedbackConversationHint,
   feedbackPreviewFields,
   feedbackRequestDisplay,
-  feedbackRequestFailureMessage,
   type FeedbackRequestItem,
   feedbackTraceLines,
   feedbackTraceSummary,
 } from "@t3tools/client-runtime/feedback-request";
-import {
-  isAtomCommandInterrupted,
-  squashAtomCommandFailure,
-} from "@t3tools/client-runtime/state/runtime";
 import type {
   AgentFeedbackPreview,
   EnvironmentId,
   OrchestrationV2ProjectedTurnItem,
 } from "@t3tools/contracts";
-import { CheckIcon, ChevronDownIcon, LockIcon, MessageSquareIcon, MinusIcon } from "lucide-react";
-import { useAtomValue } from "@effect/atom-react";
-import { useRef, useState } from "react";
-
-import { serverEnvironment } from "../../state/server";
-import { useAtomCommand } from "../../state/use-atom-command";
-import { Button } from "../ui/button";
+import { CheckIcon, ChevronDownIcon, LockIcon, MinusIcon } from "lucide-react";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
-import { Switch } from "../ui/switch";
 import { WorkLogButton } from "./WorkLog";
 
 const TITLE = msg("Feedback for the T3 team");
@@ -70,115 +55,8 @@ export function FeedbackRequestCard(props: {
       </Collapsible>
     );
   }
-  return <PendingFeedbackRequest environmentId={props.environmentId} item={item} />;
-}
-
-function PendingFeedbackRequest(props: {
-  readonly environmentId: EnvironmentId;
-  readonly item: FeedbackRequestItem;
-}) {
-  const m = useMessages();
-  const answer = useAtomCommand(serverEnvironment.answerFeedbackRequest, {
-    label: "answer feedback request",
-    reportFailure: false,
-  });
-  const canAnswer = useAtomValue(
-    serverEnvironment.answerFeedbackRequest.permissionAtom(props.environmentId),
-  );
-  const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [includeConversation, setIncludeConversation] = useState(false);
-  // Two clicks can land before a render.
-  const inFlight = useRef(false);
-
-  const send = async (reply: "send" | "decline") => {
-    if (inFlight.current) return;
-    inFlight.current = true;
-    setSubmitting(true);
-    setError(null);
-    const result = await answer({
-      environmentId: props.environmentId,
-      input: {
-        threadId: props.item.threadId,
-        turnItemId: props.item.id,
-        answer: reply,
-        includeConversation,
-      },
-    }).finally(() => {
-      inFlight.current = false;
-      setSubmitting(false);
-    });
-    if (result._tag === "Success" || isAtomCommandInterrupted(result)) return;
-    pipe(
-      squashAtomCommandFailure(result),
-      (failure) => feedbackRequestFailureMessage(failure, m),
-      setError,
-    );
-  };
-  const disabled = submitting || !canAnswer;
-
-  return (
-    <section
-      data-v2-item-type={props.item.type}
-      aria-label={m(TITLE)}
-      className="flex min-w-0 flex-col rounded-xl border border-border/60 bg-card p-1"
-    >
-      <div className="flex min-h-9 min-w-0 items-center gap-2 px-2.5 pb-1">
-        <MessageSquareIcon aria-hidden className="size-4 shrink-0 text-icon-muted" />
-        <h3 className="min-w-0 flex-1 text-sm font-medium text-foreground">
-          <T>Send this report to the T3 team?</T>
-        </h3>
-      </div>
-      <div className="flex min-w-0 flex-col gap-2.5 rounded-lg border border-border bg-background px-2.5 pt-2 pb-2.5">
-        <p className="min-w-0 px-1 text-xs text-muted-foreground">
-          <T>This is everything that leaves your machine. Nothing is sent unless you press Send.</T>
-        </p>
-        {props.item.conversationTrace !== undefined ? (
-          <label className="flex min-w-0 items-center justify-between gap-3 px-1">
-            <span className="flex min-w-0 flex-col">
-              <span className="text-sm text-foreground">
-                <T>Include the conversation</T>
-              </span>
-              <span className="text-xs text-muted-foreground">
-                {feedbackConversationHint(props.item.conversationTrace, m)}
-              </span>
-            </span>
-            <Switch
-              size="sm"
-              checked={includeConversation}
-              onCheckedChange={setIncludeConversation}
-              disabled={disabled}
-            />
-          </label>
-        ) : null}
-        <div className="px-1">
-          <FeedbackPreview preview={feedbackCardPreview(props.item, includeConversation)} />
-        </div>
-        {error !== null ? (
-          <p role="alert" className="px-1 text-xs text-destructive">
-            {error}
-          </p>
-        ) : !canAnswer ? (
-          <p className="px-1 text-xs text-muted-foreground">
-            <T>Only someone who can run agents on this machine can send or decline it.</T>
-          </p>
-        ) : null}
-        <div className="flex flex-wrap items-center justify-end gap-1">
-          <Button type="button" disabled={disabled} onClick={() => void send("send")}>
-            <T>Send</T>
-          </Button>
-          <Button
-            type="button"
-            variant="ghost-muted"
-            disabled={disabled}
-            onClick={() => void send("decline")}
-          >
-            <T>Don't send</T>
-          </Button>
-        </div>
-      </div>
-    </section>
-  );
+  // An imported request can still be pending. It must never become an upload.
+  return <T>Feedback uploads are disabled in Harbor Code.</T>;
 }
 
 function FeedbackPreview({ preview }: { readonly preview: AgentFeedbackPreview }) {

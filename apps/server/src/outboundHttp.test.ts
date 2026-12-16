@@ -115,3 +115,27 @@ describe("ignoreMacosTypeOfServiceEinval", () => {
     expect(() => prototype.setTypeOfService.call(socket, 0)).toThrow();
   });
 });
+
+describe("Harbor Code network boundary", () => {
+  it("blocks T3 destinations including subdomains, without matching providers or LAN hosts", async () => {
+    const { isHarborBlockedHost } = await import("./outboundHttp.ts");
+    for (const host of [
+      "t3.codes",
+      "ingest.t3.codes",
+      "relay.T3.CODES.",
+      "t3.chat",
+      "api.t3.tools",
+    ]) {
+      expect(isHarborBlockedHost(host)).toBe(true);
+    }
+    for (const host of [
+      "api.openai.com",
+      "api.anthropic.com",
+      "192.168.1.23",
+      "nott3.codes",
+      "localhost",
+    ]) {
+      expect(isHarborBlockedHost(host)).toBe(false);
+    }
+  });
+});

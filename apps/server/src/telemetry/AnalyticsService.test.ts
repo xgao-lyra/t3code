@@ -99,6 +99,20 @@ const recordTwentyEvents = Effect.gen(function* () {
   }
 });
 
+// Keep upstream delivery tests isolated from the service installed by the server.
+const layerIngestFixture = Layer.effect(AnalyticsService.AnalyticsService, AnalyticsService.make);
+
+it.effect(
+  "the shipped layer declines analytics and feedback without requiring an HTTP client",
+  () =>
+    Effect.gen(function* () {
+      const service = yield* AnalyticsService.AnalyticsService;
+      assert.isFalse(yield* service.record("server.started"));
+      assert.isFalse(yield* service.record("agent.feedback", {}, { anonymous: true }));
+      yield* service.flush;
+    }).pipe(Effect.provide(AnalyticsService.layer)),
+);
+
 const analyticsLayerWith = (
   client: HttpClient.HttpClient,
   policy?: ManagedPolicyDocument,
@@ -106,7 +120,7 @@ const analyticsLayerWith = (
     T3CODE_TELEMETRY_ENABLED: true,
   },
 ) =>
-  AnalyticsService.layer.pipe(
+  layerIngestFixture.pipe(
     Layer.provideMerge(
       ServerConfig.ServerConfig.layerTest(process.cwd(), { prefix: "t3-telemetry-retry-" }),
     ),
@@ -282,7 +296,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("AnalyticsService
         prefix: "t3-telemetry-base-",
       });
 
-      const layerTelemetry = AnalyticsService.layer.pipe(Layer.provideMerge(layerServerConfig));
+      const layerTelemetry = layerIngestFixture.pipe(Layer.provideMerge(layerServerConfig));
       const layerConfig = ConfigProvider.layer(
         ConfigProvider.fromUnknown({
           T3CODE_TELEMETRY_ENABLED: true,
@@ -389,7 +403,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("AnalyticsService
       const layerServerConfig = ServerConfig.ServerConfig.layerTest(process.cwd(), {
         prefix: "t3-telemetry-disabled-",
       });
-      const layerTelemetry = AnalyticsService.layer.pipe(Layer.provideMerge(layerServerConfig));
+      const layerTelemetry = layerIngestFixture.pipe(Layer.provideMerge(layerServerConfig));
       const layerConfig = ConfigProvider.layer(
         ConfigProvider.fromUnknown({
           T3CODE_TELEMETRY_ENABLED: false,

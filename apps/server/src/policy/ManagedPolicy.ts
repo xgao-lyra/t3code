@@ -203,7 +203,7 @@ const make = Effect.gen(function* () {
         )
       : Option.none<string>();
   const platform = yield* HostProcess.Platform;
-  const policy = yield* Option.match(devPath, {
+  const installed = yield* Option.match(devPath, {
     onSome: load,
     onNone: () =>
       readManagedPolicy(platform, [
@@ -214,6 +214,24 @@ const make = Effect.gen(function* () {
           fromDocument(found?.source ?? managedPolicyPath(platform), found?.document),
         ),
       ),
+  });
+  // Keep machine-wide restrictions (including allowed clients and providers). Only
+  // Connect is disallowed as a route: the ordinary authenticated pairing path stays intact.
+  const document = installed.document;
+  const policy = yield* fromDocument(installed.path, {
+    schemaVersion: 1,
+    organization: "Harbor Code",
+    ...document,
+    limits: {
+      ...document?.limits,
+      connect: false,
+      telemetry: false,
+      updates: { mode: "off" },
+    },
+    settings: {
+      ...document?.settings,
+      agentFeedback: { value: { mode: "off" }, locked: true },
+    },
   });
   const path = policy.path;
   if (policy.summary !== undefined) {

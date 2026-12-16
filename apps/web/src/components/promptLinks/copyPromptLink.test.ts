@@ -2,13 +2,30 @@ import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { EnvironmentId, ThreadId, type ComposerContextId } from "@t3tools/contracts";
 import { formatComposerContextReference } from "@t3tools/shared/composerContextReferences";
 import { parseNewThreadLink } from "@t3tools/client-runtime/prompt-links";
-import { describe, expect, it } from "vite-plus/test";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { useComposerDraftStore } from "~/composerDraftStore";
 
-import { composerPromptLink } from "./copyPromptLink";
+import { composerPromptLink, promptLinkFor } from "./copyPromptLink";
 
 describe("composerPromptLink", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+  });
+
+  it("never puts the prompt on the hosted service, even with a hosted build override", () => {
+    const origin = "https://mac.example.test";
+    vi.stubGlobal("window", { location: new URL(origin) });
+    vi.stubEnv("VITE_HOSTED_APP_URL", "https://app.t3.codes");
+    const link = new URL(promptLinkFor("a private draft")!);
+    expect(link.origin).toBe(origin);
+    expect(parseNewThreadLink(link.search)).toMatchObject({
+      ok: true,
+      value: { prompt: { text: "a private draft" } },
+    });
+  });
+
   it("shares a draft's context chips as their labels, as a sent message's link does", () => {
     const target = scopeThreadRef(EnvironmentId.make("env-1"), ThreadId.make("thread-1"));
     const image = formatComposerContextReference({

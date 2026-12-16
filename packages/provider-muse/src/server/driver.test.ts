@@ -102,6 +102,19 @@ function nativeHost() {
 }
 
 it.layer(layerTest)("MuseDriver usage", (it) => {
+  it.effect("skips the release channel for a disabled instance during a full refresh", () =>
+    Effect.gen(function* () {
+      const instance = yield* MuseDriver.create({
+        instanceId: ProviderInstanceId.make("muse-disabled"),
+        displayName: "Muse disabled",
+        enabled: false,
+        environment: [],
+        config: MuseDriver.defaultConfig(),
+      });
+      yield* instance.snapshot.resolveMaintenance({ fresh: true });
+    }),
+  );
+
   it.effect(
     "keeps the newest complete account report across late reports and refresh without probing for usage",
     () =>

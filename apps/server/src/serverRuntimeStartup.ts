@@ -383,15 +383,18 @@ const resolveAutoBootstrapWelcomeTargets = Effect.gen(function* () {
   } satisfies AutoBootstrapWelcomeTargets;
 });
 
-/** Prints the one-time admin pairing URL to stdout only; logger records reach trace files and collectors. */
+/** Pass the one-use link privately to the Mac launcher, never to logs, argv or stdout. */
 export const announceStartupPairingUrl = (pairingUrl: string) =>
-  Effect.logInfo("Authentication required. Open T3 Code using the pairing URL.").pipe(
-    Effect.andThen(Console.log(`  pairingUrl: ${pairingUrl}`)),
+  Effect.logInfo("Authentication required. Use the Harbor Code launcher.").pipe(
+    Effect.andThen(
+      Effect.sync(() => {
+        if (process.connected) process.send?.({ type: "harbor-open", pairingUrl });
+      }),
+    ),
   );
 
-// Pairing tokens belong only in announceStartupPairingUrl's stdout output.
 export const logBrowserAutoOpenUnavailable = Effect.logInfo("browser auto-open unavailable", {
-  hint: "Open the pairing URL above in your browser.",
+  hint: "Use the Harbor Code launcher.",
 });
 
 export const maybeOpenBrowser = Effect.fn("serverRuntimeStartup.maybeOpenBrowser")(function* (
@@ -417,7 +420,7 @@ const runStartupPhase = <A, E, R>(phase: string, effect: Effect.Effect<A, E, R>)
   );
 
 /**
- * Web mode prints the one-time pairing URL; the browser opens on the pairing page without it,
+ * Direct CLI launches only open the server origin,
  * because another OS account can read the launcher's command line.
  */
 export const openStartupBrowser = Effect.gen(function* () {

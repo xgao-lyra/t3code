@@ -1126,7 +1126,7 @@ export const AntigravityDriver: ProviderDriver<
           Stream.map((current) => current.enableProviderUpdateChecks),
           Stream.changes,
           Stream.tap((checksEnabled) =>
-            checksEnabled
+            settings.enabled && checksEnabled
               ? managedRuntimeState.pipe(
                   Effect.flatMap((state) =>
                     state !== undefined &&

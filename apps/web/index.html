@@ -2,6 +2,32 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
+    <meta name="referrer" content="no-referrer" />
+    <meta http-equiv="x-dns-prefetch-control" content="off" />
+    <script>
+      // Some browsers do not match WebSockets against 'self'. Include the exact
+      // socket origin for this page, whether it was opened on the Mac or a phone.
+      (() => {
+        const socketScheme = location.protocol === "https:" ? "wss:" : "ws:";
+        const policy = document.createElement("meta");
+        policy.httpEquiv = "Content-Security-Policy";
+        policy.content = [
+          "default-src 'self'",
+          "base-uri 'none'",
+          "object-src 'none'",
+          "form-action 'self'",
+          "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'",
+          "style-src 'self' 'unsafe-inline'",
+          "img-src 'self' blob: data:",
+          "media-src 'self' blob: data:",
+          "font-src 'self' blob: data:",
+          "frame-src 'self' blob:",
+          "worker-src 'self' blob:",
+          "connect-src 'self' blob: " + socketScheme + "//" + location.host,
+        ].join("; ");
+        document.head.append(policy);
+      })();
+    </script>
     <meta
       name="viewport"
       content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content"
@@ -735,13 +761,13 @@
       if (desktopDisplayName) document.title = desktopDisplayName;
     </script>
     <!-- vite.config.ts stamps the web build's channel into this title. -->
-    <title>T3 Code</title>
+    <title>Harbor Code</title>
   </head>
   <body>
     <div id="root">
       <div id="boot-shell">
-        <div id="boot-shell-card" aria-label="T3 Code splash screen">
-          <img id="boot-shell-logo" src="/apple-touch-icon.png" alt="T3 Code" />
+        <div id="boot-shell-card" aria-label="Harbor Code splash screen">
+          <img id="boot-shell-logo" src="/apple-touch-icon.png" alt="Harbor Code" />
           <div id="boot-shell-progress" hidden>
             <p id="boot-shell-progress-title">Finishing update</p>
             <div id="boot-shell-progress-track" aria-hidden="true">
@@ -753,7 +779,8 @@
               ><span id="boot-shell-progress-elapsed" aria-hidden="true"></span>
             </p>
             <p id="boot-shell-progress-hint" hidden>
-              This step can take a while with a lot of chat history. T3 Code opens when it's done.
+              This step can take a while with a lot of chat history. Harbor Code opens when it's
+              done.
             </p>
           </div>
         </div>

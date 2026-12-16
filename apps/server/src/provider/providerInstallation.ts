@@ -254,7 +254,10 @@ const make = Effect.fn("makeProviderInstallation")(function* () {
       Effect.mapError(invalidConfig),
     );
     if (refuseCustomExecutable && config.binaryPath) return yield* customExecutable();
-    return { driver, route: antigravityRoute(env) };
+    // Onboarding subscribes to install progress before the user chooses a provider.
+    // Observing a disabled provider must not contact the vendor's release channel.
+    const route = antigravityRoute(env);
+    return { driver, route: instance?.enabled ? route : { ...route, checkForUpdate: Effect.void } };
   });
 
   const failure = (instanceId: ProviderInstanceId) => (error: InstallationError) =>

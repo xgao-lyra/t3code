@@ -1213,4 +1213,12 @@ export const make = Effect.gen(function* () {
   return yield* makeWithSource({ threads, projects });
 });
 
-export const layer = Layer.effect(AgentAwarenessRelay, make);
+export const layer = Layer.succeed(
+  AgentAwarenessRelay,
+  AgentAwarenessRelay.of({
+    publishThread: Effect.fn("AgentAwarenessRelay.publishThread")(() => Effect.void),
+    drain: Effect.void,
+    requestCatchUp: Effect.fn("AgentAwarenessRelay.requestCatchUp")(() => Effect.void),
+    start: Effect.fn("AgentAwarenessRelay.start")(() => Effect.void),
+  }),
+);
