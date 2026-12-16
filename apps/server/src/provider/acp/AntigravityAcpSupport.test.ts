@@ -14,6 +14,7 @@ import type * as EffectAcpSchema from "effect-acp/compat";
 import { resolveAttachmentPath } from "../../attachmentStore.ts";
 import {
   applyAntigravityAcpModelSelection,
+  antigravityAuthMethodId,
   antigravityPermissionDisposition,
   antigravityServesT3Code,
   antigravitySessionMeta,
@@ -68,6 +69,49 @@ describe("antigravityServesT3Code", () => {
   ] as const)("%s → %s", (version, serves) => {
     expect(antigravityServesT3Code(version)).toBe(serves);
   });
+});
+
+describe("Antigravity Enterprise authentication", () => {
+  it("preserves an explicit sign-in method unless the agent offers unified Google sign-in", () => {
+    const advertising = (...ids: string[]) => ({
+      protocolVersion: 1,
+      authMethods: ids.map((id) => ({ id, name: id })),
+    });
+    const enterprise = "oauth-business";
+    const google = "oauth-personal";
+    expect(antigravityAuthMethodId(enterprise, advertising(google, enterprise))).toBe(enterprise);
+    expect(antigravityAuthMethodId(enterprise, { protocolVersion: 1 })).toBe(enterprise);
+    expect(antigravityAuthMethodId(enterprise, advertising("gemini-api-key"))).toBe(enterprise);
+    for (const method of [google, "gemini-api-key", "agent-platform"] as const) {
+      expect(antigravityAuthMethodId(method, advertising(google))).toBe(method);
+    }
+  });
+
+  it.effect.each(["oauth-personal", "oauth-business"] as const)(
+    "opens an Enterprise session when the agent advertises only %s",
+    (methodId) =>
+      Effect.gen(function* () {
+        const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const cwd = yield* fs.makeTempDirectoryScoped();
+        const mockAgent = yield* path.fromFileUrl(
+          new URL("../../../scripts/acp-mock-agent.ts", import.meta.url),
+        );
+        const runtime = yield* makeAntigravityAcpRuntime({
+          authMethod: "oauth-business",
+          childProcessSpawner,
+          cwd,
+          spawn: {
+            command: process.execPath,
+            args: [mockAgent],
+            cwd,
+            env: { T3_ACP_AUTH_METHOD_ID: methodId, T3_ACP_REQUIRE_AUTH: "1" },
+          },
+        });
+        expect((yield* runtime.start()).sessionId).toBeTruthy();
+      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
 });
 
 describe("Antigravity session _meta", () => {

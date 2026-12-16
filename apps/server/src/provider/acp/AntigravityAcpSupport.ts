@@ -126,6 +126,22 @@ export function antigravitySessionMeta(
   return Object.keys(antigravity).length > 0 ? { antigravity } : undefined;
 }
 
+// agy 1.5.29 combined Google and Enterprise sign-in. Keep the Enterprise profile and
+// project intact and negotiate only the method sent to this particular agent.
+export function antigravityAuthMethodId(
+  authMethod: AntigravityAuthMethod,
+  { authMethods }: EffectAcpSchema.InitializeResponse,
+): AntigravityAuthMethod {
+  if (
+    authMethod === "oauth-business" &&
+    authMethods?.some((method) => method.id === "oauth-personal") &&
+    !authMethods.some((method) => method.id === "oauth-business")
+  ) {
+    return "oauth-personal";
+  }
+  return authMethod;
+}
+
 export const makeAntigravityAcpRuntime = Effect.fn("makeAntigravityAcpRuntime")(function* (
   input: AntigravityAcpRuntimeInput,
 ): Effect.fn.Return<
@@ -153,7 +169,8 @@ export const makeAntigravityAcpRuntime = Effect.fn("makeAntigravityAcpRuntime")(
   const context = yield* Layer.build(
     AcpSessionRuntime.layer({
       ...withoutProfileMcp(input),
-      authMethodId: input.authMethod ?? "oauth-personal",
+      authMethodId: (initializeResult) =>
+        antigravityAuthMethodId(input.authMethod ?? "oauth-personal", initializeResult),
       authenticateEagerly: true,
       resumeMethod: "resume",
       cancelBehavior: "wait-for-prompt",
