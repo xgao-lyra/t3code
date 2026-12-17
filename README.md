@@ -45,5 +45,6 @@ Direct LAN uses unencrypted HTTP. A network observer could capture a pairing lin
 - **origin** is your GitHub fork. **upstream** is the original repository. **main** tracks the original code. **harbor** contains the privacy changes.
 - Double-click **Sync Upstream.command** to download the latest original code and fast-forward the fork’s main branch. The script is configured for this checkout’s GitHub owner. It stops if the histories diverge. It does not replace your installed build or run new upstream code.
 - To adopt these changes, ask Codex to merge `upstream/main` into `harbor`, inspect new network paths, repeat the privacy and pairing tests, run both build commands above, replace the installed app and push `harbor` to `origin`. Avoid automatic merges of unreviewed code. A clean Git merge alone cannot verify privacy.
+- See [harbor/FORK_MAINTENANCE.md](harbor/FORK_MAINTENANCE.md) for fork change boundaries, upstream wire-compatibility rules, and mobile client tradeoffs.
 
 The upstream [MIT license](LICENSE) and [branding policy](TRADEMARK.md) remain in the repository.
