@@ -1607,6 +1607,206 @@ function PrDetailPane({
   );
 }
 
+function HarborCalmIllustration() {
+  return (
+    <svg viewBox="0 0 240 132" fill="none" aria-hidden="true" className="h-32 w-60 select-none">
+      <circle
+        cx="176"
+        cy="34"
+        r="18"
+        className="fill-warning/15 stroke-warning/50"
+        strokeWidth="1.5"
+      />
+      <path
+        d="M54 34c3-4 8-4 11 0 3-4 8-4 11 0"
+        className="stroke-muted-foreground/40"
+        strokeWidth="1.5"
+        strokeLinecap="round"
+      />
+      <path
+        d="M196 54c2.5-3 6.5-3 9 0 2.5-3 6.5-3 9 0"
+        className="stroke-muted-foreground/30"
+        strokeWidth="1.5"
+        strokeLinecap="round"
+      />
+      <path
+        d="M96 86V36l36 42H96Z"
+        className="fill-primary/15 stroke-primary"
+        strokeWidth="1.75"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M92 86V47L66 80h26Z"
+        className="fill-primary/8 stroke-primary/65"
+        strokeWidth="1.5"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M96 36l12-4-12-4"
+        className="fill-success/30 stroke-success"
+        strokeWidth="1.4"
+        strokeLinejoin="round"
+        strokeLinecap="round"
+      />
+      <path
+        d="M56 88h92l-10 14H66l-10-14Z"
+        className="fill-card stroke-foreground/75"
+        strokeWidth="1.75"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M22 104c14 0 14-6 28-6s14 6 28 6 14-6 28-6 14 6 28 6 14-6 28-6 14 6 28 6 14-6 28-6"
+        className="stroke-primary/45"
+        strokeWidth="1.75"
+        strokeLinecap="round"
+      />
+      <path
+        d="M42 116c12 0 12-4 24-4s12 4 24 4 12-4 24-4 12 4 24 4 12-4 24-4 12 4 24 4"
+        className="stroke-muted-foreground/25"
+        strokeWidth="1.5"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+function EmptyReviewCanvas({
+  filter,
+  authorFilter,
+  totalDashboardItems,
+  waitingCount,
+  approvedCount,
+  autoApprovedCount,
+  myCount,
+  myReadyCount,
+  watchEnabled,
+  autoActEnabled,
+  syncing,
+  onSelectFilter,
+  onClearAuthor,
+  onRefresh,
+}: {
+  readonly filter: DashboardFilter;
+  readonly authorFilter: string;
+  readonly totalDashboardItems: number;
+  readonly waitingCount: number;
+  readonly approvedCount: number;
+  readonly autoApprovedCount: number;
+  readonly myCount: number;
+  readonly myReadyCount: number;
+  readonly watchEnabled: boolean;
+  readonly autoActEnabled: boolean;
+  readonly syncing: boolean;
+  readonly onSelectFilter: (next: DashboardFilter) => void;
+  readonly onClearAuthor: () => void;
+  readonly onRefresh: () => void;
+}) {
+  const isInitialEmpty = totalDashboardItems === 0;
+  const isFilteredByAuthor = authorFilter !== "all" && filter !== "mine";
+
+  return (
+    <div className="flex flex-1 items-center justify-center p-8">
+      <div className="flex max-w-md flex-col items-center text-center">
+        <HarborCalmIllustration />
+        <h2 className="mt-3 text-base font-semibold tracking-tight text-foreground">
+          {isInitialEmpty ? (
+            <T>Harbor is quiet</T>
+          ) : isFilteredByAuthor ? (
+            <T>
+              All caught up with @<Var>{authorFilter}</Var>
+            </T>
+          ) : filter === "review" ? (
+            <T>Calm seas, inbox zero</T>
+          ) : filter === "waiting" ? (
+            <T>Nobody owes you a reply</T>
+          ) : filter === "approved" ? (
+            <T>No approved PRs yet</T>
+          ) : (
+            <T>All clear on your side</T>
+          )}
+        </h2>
+        <p className="mt-1.5 text-sm text-muted-foreground">
+          {isInitialEmpty ? (
+            <T>Refresh to pull open PRs requesting your review and your own PRs.</T>
+          ) : isFilteredByAuthor ? (
+            <T>
+              No PRs in this tab for @<Var>{authorFilter}</Var>.
+            </T>
+          ) : filter === "review" ? (
+            <T>Every review is handled. Go ship something fun, or grab a coffee.</T>
+          ) : filter === "waiting" ? (
+            <T>All of your comment threads have either been answered or resolved.</T>
+          ) : filter === "approved" ? (
+            <T>PRs you or Auto-act approve will stay here for 30 days so you can audit them.</T>
+          ) : (
+            <T>You have no open pull requests right now.</T>
+          )}
+        </p>
+
+        <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
+          {isInitialEmpty ? (
+            <Button size="sm" variant="default" disabled={syncing} onClick={onRefresh}>
+              {syncing ? <Spinner /> : <RefreshCwIcon />}
+              <T>Refresh from GitHub</T>
+            </Button>
+          ) : null}
+          {isFilteredByAuthor ? (
+            <Button size="xs" variant="outline" onClick={onClearAuthor}>
+              <T>Show all authors</T>
+            </Button>
+          ) : null}
+          {filter !== "mine" && myReadyCount > 0 ? (
+            <Button size="xs" variant="default" onClick={() => onSelectFilter("mine")}>
+              <PullRequestGlyph.merged />
+              <T>
+                <Var>{myReadyCount}</Var> of your PRs ready to merge
+              </T>
+            </Button>
+          ) : null}
+          {filter !== "waiting" && waitingCount > 0 ? (
+            <Button size="xs" variant="outline" onClick={() => onSelectFilter("waiting")}>
+              <T>
+                <Var>{waitingCount}</Var> waiting on author
+              </T>
+            </Button>
+          ) : null}
+          {filter !== "approved" && approvedCount > 0 ? (
+            <Button size="xs" variant="outline" onClick={() => onSelectFilter("approved")}>
+              <CheckCircle2Icon />
+              {autoApprovedCount > 0 ? (
+                <T>
+                  <Var>{approvedCount}</Var> approved (<Var>{autoApprovedCount}</Var> auto)
+                </T>
+              ) : (
+                <T>
+                  <Var>{approvedCount}</Var> approved
+                </T>
+              )}
+            </Button>
+          ) : null}
+          {filter !== "mine" && myReadyCount === 0 && myCount > 0 ? (
+            <Button size="xs" variant="outline" onClick={() => onSelectFilter("mine")}>
+              <T>
+                <Var>{myCount}</Var> my PRs
+              </T>
+            </Button>
+          ) : null}
+        </div>
+
+        {!isInitialEmpty && watchEnabled ? (
+          <p className="mt-5 text-xs text-muted-foreground/80">
+            {autoActEnabled ? (
+              <T>Watch &amp; Auto-act are on. Harbor is keeping an eye on your queue.</T>
+            ) : (
+              <T>Watch is on. Harbor will review new PRs as they arrive.</T>
+            )}
+          </p>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
 export function ReviewDashboardPage() {
   const gt = useGT();
   const router = useRouter();
@@ -1715,7 +1915,11 @@ export function ReviewDashboardPage() {
   const approvedItems = approvedScopeItems.toSorted(byStarredThenNewestCreated);
   const waitingCount = waitingOpenItems.length;
   const approvedCount = approvedItems.length;
+  const autoApprovedCount = approvedItems.filter((i) =>
+    (i.autoActions ?? []).some((a) => a.kind === "approve"),
+  ).length;
   const myCount = myOpenItems.length;
+  const myReadyCount = myOpenItems.filter((i) => mergeReadinessFor(i).ready).length;
 
   const filteredItems =
     filter === "mine"
@@ -2021,47 +2225,41 @@ export function ReviewDashboardPage() {
         </div>
       ) : null}
 
-      <div className="flex min-h-0 flex-1 overflow-hidden">
-        <aside
-          className={cn(
-            "flex w-full shrink-0 flex-col border-r border-border md:w-88",
-            mobileDetailOpen && activeItem ? "hidden md:flex" : "flex",
-          )}
-        >
-          <ScrollArea className="min-h-0 flex-1">
-            <div className="flex flex-col gap-1.5 p-2.5">
-              {snapshot === null ? (
-                <div className="flex items-center justify-center gap-2 py-12 text-xs text-muted-foreground">
-                  <Spinner />
-                  <T>Loading queue...</T>
-                </div>
-              ) : filteredItems.length === 0 ? (
-                <div className="flex flex-col items-center gap-2 px-4 py-12 text-center text-xs text-muted-foreground">
-                  <p>
-                    {allOpenItems.length === 0 ? (
-                      <T>
-                        No PRs in your dashboard yet. Click Refresh to pull PRs requesting your
-                        direct review.
-                      </T>
-                    ) : (
-                      <T>No PRs here.</T>
-                    )}
-                  </p>
-                  {allOpenItems.length === 0 ? (
-                    <Button
-                      size="xs"
-                      variant="outline"
-                      onClick={() => {
-                        void runAction("sync", () => syncReviewDashboard());
-                      }}
-                    >
-                      <RefreshCwIcon />
-                      <T>Refresh</T>
-                    </Button>
-                  ) : null}
-                </div>
-              ) : (
-                filteredItems.map((item) => (
+      {snapshot === null ? (
+        <div className="flex flex-1 items-center justify-center gap-2 text-xs text-muted-foreground">
+          <Spinner />
+          <T>Loading queue...</T>
+        </div>
+      ) : filteredItems.length === 0 ? (
+        <EmptyReviewCanvas
+          filter={filter}
+          authorFilter={effectiveAuthorFilter}
+          totalDashboardItems={allOpenItems.length + approvedItems.length}
+          waitingCount={waitingCount}
+          approvedCount={approvedCount}
+          autoApprovedCount={autoApprovedCount}
+          myCount={myCount}
+          myReadyCount={myReadyCount}
+          watchEnabled={snapshot.autoRunEnabled}
+          autoActEnabled={snapshot.autoActEnabled}
+          syncing={snapshot.syncing || busyAction === "sync"}
+          onSelectFilter={setFilter}
+          onClearAuthor={() => setAuthorFilter("all")}
+          onRefresh={() => {
+            void runAction("sync", () => syncReviewDashboard(), gt`Refreshed PRs from GitHub.`);
+          }}
+        />
+      ) : (
+        <div className="flex min-h-0 flex-1 overflow-hidden">
+          <aside
+            className={cn(
+              "flex w-full shrink-0 flex-col border-r border-border md:w-88",
+              mobileDetailOpen && activeItem ? "hidden md:flex" : "flex",
+            )}
+          >
+            <ScrollArea className="min-h-0 flex-1">
+              <div className="flex flex-col gap-1.5 p-2.5">
+                {filteredItems.map((item) => (
                   <PrQueueRow
                     key={item.key}
                     item={item}
@@ -2073,136 +2271,132 @@ export function ReviewDashboardPage() {
                       setMobileDetailOpen(true);
                     }}
                   />
-                ))
-              )}
-            </div>
-          </ScrollArea>
-        </aside>
+                ))}
+              </div>
+            </ScrollArea>
+          </aside>
 
-        <main
-          className={cn(
-            "min-h-0 min-w-0 flex-1 flex-col",
-            mobileDetailOpen && activeItem ? "flex" : "hidden md:flex",
-          )}
-        >
-          {activeItem ? (
-            <PrDetailPane
-              key={activeItem.key}
-              item={activeItem}
-              isRunning={
-                activeItem.status === "running" ||
-                (snapshot?.activeRunKeys.includes(activeItem.key) ?? false)
-              }
-              isQueued={snapshot?.queuedRunKeys.includes(activeItem.key) ?? false}
-              isStarredAuthor={isAuthorStarred(activeItem.author)}
-              originThread={activeOriginThread}
-              busyAction={busyAction}
-              onBackMobile={() => setMobileDetailOpen(false)}
-              onToggleStarAuthor={() => {
-                const author = activeItem.author;
-                const currentlyStarred = isAuthorStarred(author);
-                const nextStarred = currentlyStarred
-                  ? starredAuthors.filter((a) => a.toLowerCase() !== author.toLowerCase())
-                  : [...starredAuthors, author];
-                void runAction(
-                  "star-author",
-                  () => updateReviewSettings({ starredAuthors: nextStarred }),
-                  currentlyStarred
-                    ? gt`Unstarred @${{ author }}.`
-                    : gt`Starred @${{ author }}. Their PRs are now prioritized.`,
-                );
-              }}
-              onOpenChat={() => {
-                void handleOpenChat(activeItem, activeOriginThread);
-              }}
-              onRunReview={() => {
-                void runAction(
-                  "run",
-                  () => triggerPrReview(activeItem.key),
-                  gt`Started Code Review on #${{ number: activeItem.number }}.`,
-                );
-              }}
-              onCancelReview={() => {
-                void runAction(
-                  "cancel-one",
-                  () => cancelPrReview(activeItem.key),
-                  gt`Stopped review and unwatched #${{ number: activeItem.number }}.`,
-                );
-              }}
-              onToggleWatch={() => {
-                const nextUnwatched = activeItem.autoReviewSkipped !== true;
-                void runAction(
-                  "watch",
-                  () => setPrSkipAutoReview(activeItem.key, nextUnwatched),
-                  nextUnwatched
-                    ? gt`Unwatched #${{ number: activeItem.number }}.`
-                    : gt`Watching #${{ number: activeItem.number }}.`,
-                );
-              }}
-              onPostComments={(commentIds, editedBodies) => {
-                void runAction(
-                  "post-comments",
-                  () =>
-                    postPrDraftComments({
-                      key: activeItem.key,
-                      commentIds,
-                      editedBodies,
-                    }),
-                  gt`Posted ${{ count: commentIds.length }} inline comments to GitHub.`,
-                );
-              }}
-              onApprove={(body) => {
-                void runAction(
-                  "approve",
-                  () => approvePrOnGithub({ key: activeItem.key, body }),
-                  gt`Approved #${{ number: activeItem.number }} on GitHub.`,
-                );
-              }}
-              onMerge={() => {
-                void runAction(
-                  "merge",
-                  () => mergePrOnGithub(activeItem.key),
-                  gt`Merged #${{ number: activeItem.number }} on GitHub.`,
-                );
-              }}
-              onClose={() => {
-                void runAction(
-                  "close",
-                  () => closePrOnGithub(activeItem.key),
-                  gt`Closed #${{ number: activeItem.number }} on GitHub.`,
-                );
-              }}
-              onExecuteThreadAction={(actionId, replyBody) => {
-                void runAction(
-                  "thread-action",
-                  () =>
-                    executePrThreadAction({
-                      key: activeItem.key,
-                      actionId,
-                      replyBody,
-                    }),
-                  gt`Applied review thread action on GitHub.`,
-                );
-              }}
-              onResolveViewerThread={(threadId) => {
-                void runAction(
-                  "resolve-viewer-thread",
-                  () =>
-                    resolvePrViewerThread({
-                      key: activeItem.key,
-                      threadId,
-                    }),
-                  gt`Resolved your comment thread on GitHub.`,
-                );
-              }}
-            />
-          ) : (
-            <div className="flex flex-1 items-center justify-center p-6 text-sm text-muted-foreground">
-              <T>Select a pull request to view its /code-review-xu report and draft actions.</T>
-            </div>
-          )}
-        </main>
-      </div>
+          <main
+            className={cn(
+              "min-h-0 min-w-0 flex-1 flex-col",
+              mobileDetailOpen && activeItem ? "flex" : "hidden md:flex",
+            )}
+          >
+            {activeItem ? (
+              <PrDetailPane
+                key={activeItem.key}
+                item={activeItem}
+                isRunning={
+                  activeItem.status === "running" ||
+                  (snapshot?.activeRunKeys.includes(activeItem.key) ?? false)
+                }
+                isQueued={snapshot?.queuedRunKeys.includes(activeItem.key) ?? false}
+                isStarredAuthor={isAuthorStarred(activeItem.author)}
+                originThread={activeOriginThread}
+                busyAction={busyAction}
+                onBackMobile={() => setMobileDetailOpen(false)}
+                onToggleStarAuthor={() => {
+                  const author = activeItem.author;
+                  const currentlyStarred = isAuthorStarred(author);
+                  const nextStarred = currentlyStarred
+                    ? starredAuthors.filter((a) => a.toLowerCase() !== author.toLowerCase())
+                    : [...starredAuthors, author];
+                  void runAction(
+                    "star-author",
+                    () => updateReviewSettings({ starredAuthors: nextStarred }),
+                    currentlyStarred
+                      ? gt`Unstarred @${{ author }}.`
+                      : gt`Starred @${{ author }}. Their PRs are now prioritized.`,
+                  );
+                }}
+                onOpenChat={() => {
+                  void handleOpenChat(activeItem, activeOriginThread);
+                }}
+                onRunReview={() => {
+                  void runAction(
+                    "run",
+                    () => triggerPrReview(activeItem.key),
+                    gt`Started Code Review on #${{ number: activeItem.number }}.`,
+                  );
+                }}
+                onCancelReview={() => {
+                  void runAction(
+                    "cancel-one",
+                    () => cancelPrReview(activeItem.key),
+                    gt`Stopped review and unwatched #${{ number: activeItem.number }}.`,
+                  );
+                }}
+                onToggleWatch={() => {
+                  const nextUnwatched = activeItem.autoReviewSkipped !== true;
+                  void runAction(
+                    "watch",
+                    () => setPrSkipAutoReview(activeItem.key, nextUnwatched),
+                    nextUnwatched
+                      ? gt`Unwatched #${{ number: activeItem.number }}.`
+                      : gt`Watching #${{ number: activeItem.number }}.`,
+                  );
+                }}
+                onPostComments={(commentIds, editedBodies) => {
+                  void runAction(
+                    "post-comments",
+                    () =>
+                      postPrDraftComments({
+                        key: activeItem.key,
+                        commentIds,
+                        editedBodies,
+                      }),
+                    gt`Posted ${{ count: commentIds.length }} inline comments to GitHub.`,
+                  );
+                }}
+                onApprove={(body) => {
+                  void runAction(
+                    "approve",
+                    () => approvePrOnGithub({ key: activeItem.key, body }),
+                    gt`Approved #${{ number: activeItem.number }} on GitHub.`,
+                  );
+                }}
+                onMerge={() => {
+                  void runAction(
+                    "merge",
+                    () => mergePrOnGithub(activeItem.key),
+                    gt`Merged #${{ number: activeItem.number }} on GitHub.`,
+                  );
+                }}
+                onClose={() => {
+                  void runAction(
+                    "close",
+                    () => closePrOnGithub(activeItem.key),
+                    gt`Closed #${{ number: activeItem.number }} on GitHub.`,
+                  );
+                }}
+                onExecuteThreadAction={(actionId, replyBody) => {
+                  void runAction(
+                    "thread-action",
+                    () =>
+                      executePrThreadAction({
+                        key: activeItem.key,
+                        actionId,
+                        replyBody,
+                      }),
+                    gt`Applied review thread action on GitHub.`,
+                  );
+                }}
+                onResolveViewerThread={(threadId) => {
+                  void runAction(
+                    "resolve-viewer-thread",
+                    () =>
+                      resolvePrViewerThread({
+                        key: activeItem.key,
+                        threadId,
+                      }),
+                    gt`Resolved your comment thread on GitHub.`,
+                  );
+                }}
+              />
+            ) : null}
+          </main>
+        </div>
+      )}
     </div>
   );
 }
