@@ -3,6 +3,7 @@ import WebKit
 
 private let port = 39831
 private let zoomKey = "HarborPageZoom"
+private let lanKey = "HarborPrivateNetworkAccess"
 private let origin = URL(string: "http://127.0.0.1:\(port)")!
 private let profile = FileManager.default.homeDirectoryForCurrentUser
     .appendingPathComponent("Library/Application Support/Harbor Code", isDirectory: true)
@@ -27,7 +28,7 @@ final class Harbor: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUID
     private var backend: Process?
     private var channel: FileHandle?
     private var received = Data()
-    private var lan = false
+    private var lan = UserDefaults.standard.bool(forKey: lanKey)
     private var restart = false
     private var quitting = false
     private var opening = false
@@ -59,7 +60,7 @@ final class Harbor: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUID
         network.action = #selector(toggleNetwork)
         network.target = self
         app.addItem(network)
-        app.addItem(withTitle: "Restart Harbor Code", action: #selector(restartLocal), keyEquivalent: "").target = self
+        app.addItem(withTitle: "Restart Harbor Code", action: #selector(restartServer), keyEquivalent: "").target = self
         app.addItem(.separator())
         app.addItem(withTitle: "Hide Harbor Code", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         app.addItem(withTitle: "Quit Harbor Code", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
@@ -100,21 +101,34 @@ final class Harbor: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUID
     @objc private func smaller() { applyZoom((web?.pageZoom ?? savedZoom) - 0.1) }
     @objc private func normalSize() { applyZoom(1) }
     @objc private func showData() { NSWorkspace.shared.open(profile) }
-    @objc private func restartLocal() { changeMode(false) }
-    @objc private func toggleNetwork() { changeMode(!lan) }
+    @objc private func restartServer() { confirmRestart(allowLAN: lan) }
+    @objc private func toggleNetwork() { confirmRestart(allowLAN: !lan) }
 
-    private func changeMode(_ enableLAN: Bool) {
+    private func confirmRestart(allowLAN: Bool) {
         guard !restart && !quitting && !opening else { return }
         let alert = NSAlert()
-        alert.messageText = enableLAN ? "Allow private network access until you quit?" : "Restart on this Mac only?"
-        alert.informativeText = (enableLAN
-            ? "Other devices on private networks can reach this Mac on port 39831. Pairing is required. HTTP is unencrypted, so use a trusted network. Pair in Settings → Sharing & access."
-            : "Other devices will lose access. Existing pairings stay saved.") +
-            "\n\nRestarting can interrupt active runs. Finish them first."
+        let action: String
+        if allowLAN == lan {
+            alert.messageText = "Restart Harbor Code?"
+            alert.informativeText = lan ? "Private network access will stay on." : "Access will stay limited to this Mac."
+            action = "Restart"
+        } else if allowLAN {
+            alert.messageText = "Allow private network access?"
+            alert.informativeText = "Access stays on after you quit and reopen Harbor Code, even on other networks. HTTP is unencrypted. Use only trusted networks. Devices must pair in Settings → Sharing & access to connect on port 39831."
+            action = "Restart and Allow"
+        } else {
+            alert.messageText = "Turn off private network access?"
+            alert.informativeText = "Only this Mac will have access until you turn it back on. Existing pairings stay saved."
+            action = "Restart and Turn Off"
+        }
+        alert.informativeText += "\n\nRestarting can interrupt active runs. Finish them first."
         alert.addButton(withTitle: "Cancel")
-        alert.addButton(withTitle: enableLAN ? "Restart and Allow" : "Restart")
+        alert.addButton(withTitle: action)
         guard alert.runModal() == .alertSecondButtonReturn else { return }
-        lan = enableLAN
+        if allowLAN != lan {
+            lan = allowLAN
+            UserDefaults.standard.set(lan, forKey: lanKey)
+        }
         restart = true
         showProgress()
         stop()

@@ -4,7 +4,7 @@ An unofficial Mac fork of [T3 Code](https://github.com/pingdotgg/t3code). Harbor
 
 ## Start and stop
 
-Open **Harbor Code** from Applications or Spotlight. The Mac app includes its own runtime, server and web interface. It opens a dedicated window, starts the server on `127.0.0.1:39831` and pairs over a private channel. Quit with **⌘Q** or close the window to stop the server. Choose **Harbor Code → Restart Harbor Code** to restart on this Mac only. Finish active runs first.
+Open **Harbor Code** from Applications or Spotlight. The Mac app includes its own runtime, server and web interface. It opens a dedicated window, starts the server on `127.0.0.1:39831` by default and pairs over a private channel. Quit with **⌘Q** or close the window to stop the server. **Harbor Code → Restart Harbor Code** keeps your current network setting. Finish active runs first.
 
 To build a fresh copy on macOS, check out the **harbor** branch, install Xcode command-line tools if needed, and run these commands from the checkout.
 
@@ -32,11 +32,11 @@ The importer verifies a stable copy of the database, its pending SQLite writes a
 
 ## Pair an iPhone or another browser
 
-Remote access starts off. Use Safari with the page served by your Mac. Do not use the upstream phone app or hosted page.
+Remote access starts off. The Mac app remembers your choice across restarts and updates, even when you change networks. The window title shows **Private network access on** when enabled. Turn it off before joining an untrusted network. Use Safari with the page served by your Mac. Do not use the upstream phone app or hosted page.
 
 1. For another device on a trusted private network, choose **Harbor Code → Allow Private Network Access…** and confirm the restart. With the browser launcher, start it with `./Harbor\ Code.command --lan` from the checkout instead. This listens on all IPv4 interfaces and filters incoming connections to private networks. A private address alone does not authenticate a client.
 2. On the Mac, use **Settings → Sharing & access** to create a direct pairing link for the reachable Mac address. Open it privately in Safari. A link containing 127.0.0.1 points to the phone itself. Grant only the access you need. A full session can run commands on your Mac.
-3. Revoke paired sessions in the same settings. Stop the server and launch normally to return to Mac-only listening. Stopping the listener alone does not revoke sessions.
+3. To limit access to this Mac again, choose **Harbor Code → Turn Off Private Network Access…** and confirm the restart. With the browser launcher, restart without `--lan`. Pairings stay saved until you revoke them in **Settings → Sharing & access**.
 
 Direct LAN uses unencrypted HTTP. A network observer could capture a pairing link, session or prompts. Do not forward port 39831 on a router. Prefer an existing trusted encrypted private network, or an HTTPS reverse proxy restricted to paired devices with WebSocket support. A private VPN such as Tailscale adds software and a network operator. An SSH tunnel can carry traffic through an existing SSH connection and needs a client on the phone. An internet-facing tunnel adds an intermediary and requires careful access controls. Neither launcher installs or configures any of these routes.
 
