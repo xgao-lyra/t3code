@@ -1,0 +1,500 @@
+import * as NodeOS from "node:os";
+import * as Duration from "effect/Duration";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+
+import {
+  runCommandCapture,
+  type GithubPrSnapshot,
+  type GithubReviewThread,
+} from "./ReviewDashboardGithub.ts";
+import {
+  ReviewDashboardError,
+  type DraftApproval,
+  type DraftCommentConfidence,
+  type DraftCommentSeverity,
+  type DraftInlineComment,
+  type DraftThreadAction,
+  type DraftThreadActionKind,
+  type ReviewTriageRoute,
+} from "./ReviewDashboardTypes.ts";
+
+const CLAUDE_REVIEW_TIMEOUT = Duration.minutes(12);
+const CLAUDE_FOLLOWUP_TIMEOUT = Duration.minutes(6);
+
+const JSON_FENCE_REGEX = /```harbor-review-json\s*([\s\S]*?)```/u;
+
+export interface ParsedReviewOutput {
+  readonly reportMarkdown: string;
+  readonly whySummary: string;
+  readonly howSummary: string;
+  readonly scopeSummary: string;
+  readonly skillStatus: string;
+  readonly triageRoute: ReviewTriageRoute;
+  readonly triageReason: string;
+  readonly draftComments: ReadonlyArray<DraftInlineComment>;
+  readonly draftApproval: DraftApproval | null;
+}
+
+export interface ParsedFollowUpOutput {
+  readonly activityNote: string;
+  readonly draftThreadActions: ReadonlyArray<DraftThreadAction>;
+  readonly draftApproval: DraftApproval | null;
+}
+
+const resolveClaudeBinary = Effect.fn("ReviewDashboardRunner.resolveClaudeBinary")(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  const home = NodeOS.homedir();
+  const candidates = [
+    ...(home ? [`${home}/.local/bin/claude`] : []),
+    "/opt/homebrew/bin/claude",
+    "/usr/local/bin/claude",
+  ];
+  for (const candidate of candidates) {
+    const exists = yield* fs.exists(candidate).pipe(Effect.orElseSucceed(() => false));
+    if (exists) return candidate;
+  }
+  return "claude";
+});
+
+function buildInitialReviewPrompt(pr: GithubPrSnapshot): string {
+  const checksSummary =
+    pr.checks.length === 0
+      ? "No check runs reported on head."
+      : pr.checks
+          .map(
+            (c) =>
+              `- ${c.name}: status=${c.status}, conclusion=${c.conclusion ?? "pending"}${c.detailsUrl ? ` (${c.detailsUrl})` : ""}`,
+          )
+          .join("\n");
+
+  return [
+    `Run the \`/code-review-xu\` skill on ${pr.url} (${pr.repo}#${pr.number}, head ${pr.headSha}).`,
+    "",
+    "IMPORTANT RULES:",
+    "- This is strictly READ-ONLY. Never edit code, commit, push, or post anything to GitHub (no comments, approvals, reactions, or thread resolves).",
+    "- Follow `/code-review-xu` in order (`pstack:why`, `pstack:how`, `code-review medium`, `pstack:blast-radius`, ticket scope check, confidence pass) and produce the full plain-language report (**Why**, **How**, **Findings**, **Scope**, **Dropped**, **Skill status**).",
+    "- After the report, also classify the PR using Xu's triage policy from what the diff actually changes, not just which folder or domain it touches:",
+    "  - `human_review`: when a rule requires human sign-off, the PR makes a product or architecture decision the ticket leaves open, blast radius is unclear, or the diff changes runtime behavior, conditions, queries, permissions, or data flow in a high-consequence area (at Lyra: who can see member data, give consent, receive payment, or get routed to care), or deletes unique test coverage there.",
+    "  - `ai_sufficient`: when intended behavior is clear, follows an established pattern, impact is limited and easy to undo, and tests/CI can verify the result. Purely mechanical, behavior-preserving refactors (lint/syntax cleanups, type annotations, static-class-to-object conversions with identical call sites and `this` bindings) stay `ai_sufficient` even inside sensitive domains when tests/CI pass. If a refactor alters runtime semantics (such as `this` binding, render timing, query shape, or branching), route to `human_review`.",
+    "- Inspect exact-head CI checks below (and via read-only `gh` if needed) to spot failed required checks or unexpectedly skipped build/test/Cypress jobs:",
+    checksSummary,
+    "",
+    "- For every **critical** or **medium** finding you kept in the report that this PR introduced, draft an inline comment in Xu's voice (1–3 plain sentences, start with the point, backtick exact names, evidence not opinion, no @mentions).",
+    "- Draft a 2–4 sentence approval comment in Xu's voice explaining why the change looks safe, the main regression risk checked, and which relevant CI builds/tests actually ran (linking runs/commits where available). Set `draftApproval.eligible` to `true` ONLY when `triageRoute` is `ai_sufficient`, there are zero critical/medium blockers, and required exact-head CI checks pass with no unexpected skips.",
+    "",
+    "At the very end of your response, include ONE fenced block tagged exactly `harbor-review-json` containing valid JSON matching this schema:",
+    "```harbor-review-json",
+    "{",
+    '  "whySummary": "2-3 sentence summary",',
+    '  "howSummary": "short summary of how it works",',
+    '  "scopeSummary": "ticket fit / feature creep summary",',
+    '  "skillStatus": "which of the 4 skills ran",',
+    '  "triageRoute": "human_review" | "ai_sufficient",',
+    '  "triageReason": "1-3 sentence concrete rationale tied to changed files/lines",',
+    '  "draftComments": [',
+    "    {",
+    '      "path": "relative/file/path.ts",',
+    '      "line": 42,',
+    '      "severity": "critical" | "medium",',
+    '      "confidence": "CONFIDENT" | "UNCERTAIN",',
+    '      "introducedByPr": true,',
+    '      "summary": "one-line summary",',
+    '      "body": "inline comment in Xu voice ready to post",',
+    '      "source": "code-review | blast-radius | scope | both"',
+    "    }",
+    "  ],",
+    '  "draftApproval": {',
+    '    "eligible": false,',
+    '    "reason": "why eligible or why waiting",',
+    '    "summaryComment": "2-4 sentence approval review comment in Xu voice",',
+    '    "ciVerified": true,',
+    '    "ciNotes": "summary of exact-head CI checks & any skipped/failed jobs"',
+    "  }",
+    "}",
+    "```",
+  ].join("\n");
+}
+
+function buildFollowUpPrompt(input: {
+  readonly pr: GithubPrSnapshot;
+  readonly viewer: string;
+  readonly triageRoute: ReviewTriageRoute;
+  readonly previousSha: string | null;
+  readonly threads: ReadonlyArray<GithubReviewThread>;
+}): string {
+  const threadBlocks = input.threads
+    .map((t) => {
+      const comments = t.comments
+        .map(
+          (c) => `    - ${c.author} (${c.createdAt}): ${c.body.replace(/\s+/g, " ").slice(0, 600)}`,
+        )
+        .join("\n");
+      return `- threadId=${t.id} | ${t.path}:${t.line ?? "?"} | resolved=${t.isResolved} | outdated=${t.isOutdated}\n${comments}`;
+    })
+    .join("\n");
+
+  const checksSummary = input.pr.checks
+    .map((c) => `- ${c.name}: ${c.status}/${c.conclusion ?? "pending"}`)
+    .join("\n");
+
+  return [
+    `Verify follow-up activity on ${input.pr.url} (${input.pr.repo}#${input.pr.number}).`,
+    `Previous reviewed head: ${input.previousSha ?? "unknown"}. Current live head: ${input.pr.headSha}.`,
+    `Triage route: ${input.triageRoute}. Reviewer login: ${input.viewer}.`,
+    "",
+    "STRICTLY READ-ONLY. Never edit code or write to GitHub.",
+    "",
+    "Review threads involving this reviewer:",
+    threadBlocks || "(none)",
+    "",
+    "Exact-head CI checks:",
+    checksSummary || "(none)",
+    "",
+    "Task:",
+    "1. Use read-only `gh` commands if needed to inspect commits/diffs since the previous head and verify whether each open concern from the reviewer was truly addressed or validly answered.",
+    "2. For each review thread needing action, propose `resolve` (if truly addressed in code or valid reasoned reply), `unresolve` (if resolved prematurely without fixing), or `reply` (if still open and needs a concise follow-up in Xu's voice). Never propose editing an already resolved comment.",
+    "3. Evaluate whether the PR is now eligible for approval (`ai_sufficient` only, zero remaining blockers, exact-head required CI checks passing with no unexpected skips).",
+    "",
+    "Return ONE fenced `harbor-review-json` block:",
+    "```harbor-review-json",
+    "{",
+    '  "activityNote": "1-2 sentence summary of what changed since last check",',
+    '  "draftThreadActions": [',
+    "    {",
+    '      "threadId": "PRRT_...",',
+    '      "path": "path/to/file.ts",',
+    '      "line": 42,',
+    '      "authorLogin": "author",',
+    '      "authorReplyPreview": "short excerpt of author reply or commit",',
+    '      "proposedAction": "resolve" | "unresolve" | "reply",',
+    '      "reason": "concrete evidence from code/reply",',
+    '      "draftReply": "optional concise reply in Xu voice"',
+    "    }",
+    "  ],",
+    '  "draftApproval": {',
+    '    "eligible": false,',
+    '    "reason": "why eligible or blocked",',
+    '    "summaryComment": "2-4 sentence approval comment in Xu voice",',
+    '    "ciVerified": true,',
+    '    "ciNotes": "exact-head CI summary"',
+    "  }",
+    "}",
+    "```",
+  ].join("\n");
+}
+
+function normalizeSeverity(value: unknown): DraftCommentSeverity {
+  const lower = typeof value === "string" ? value.toLowerCase() : "";
+  if (lower === "critical" || lower === "high") return "critical";
+  if (lower === "medium") return "medium";
+  return "nit";
+}
+
+function normalizeConfidence(value: unknown): DraftCommentConfidence {
+  return typeof value === "string" && value.toUpperCase() === "UNCERTAIN"
+    ? "UNCERTAIN"
+    : "CONFIDENT";
+}
+
+function normalizeTriageRoute(value: unknown): ReviewTriageRoute {
+  if (value === "human_review" || value === "ai_sufficient") return value;
+  return "human_review";
+}
+
+function normalizeThreadAction(value: unknown): DraftThreadActionKind {
+  if (value === "resolve" || value === "unresolve" || value === "reply") return value;
+  return "reply";
+}
+
+export interface ClaudeEnvelope {
+  readonly text: string;
+  readonly sessionId: string | null;
+  readonly model: string | null;
+}
+
+export function extractClaudeEnvelope(rawStdout: string): ClaudeEnvelope {
+  const trimmed = rawStdout.trim();
+  if (!trimmed) return { text: "", sessionId: null, model: null };
+  try {
+    const parsed = JSON.parse(trimmed) as {
+      readonly result?: unknown;
+      readonly session_id?: unknown;
+      readonly model?: unknown;
+      readonly modelUsage?: unknown;
+    };
+    const text = typeof parsed.result === "string" ? parsed.result : trimmed;
+    const sessionId =
+      typeof parsed.session_id === "string" && parsed.session_id.trim().length > 0
+        ? parsed.session_id.trim()
+        : null;
+    let model =
+      typeof parsed.model === "string" && parsed.model.trim().length > 0
+        ? parsed.model.trim()
+        : null;
+    if (!model && typeof parsed.modelUsage === "object" && parsed.modelUsage !== null) {
+      const firstKey = Object.keys(parsed.modelUsage as Record<string, unknown>)[0];
+      if (firstKey) model = firstKey;
+    }
+    return { text, sessionId, model };
+  } catch {
+    // Plain text fallback when CLI outputs non-JSON text.
+  }
+  return { text: trimmed, sessionId: null, model: null };
+}
+
+export function extractClaudeText(rawStdout: string): string {
+  return extractClaudeEnvelope(rawStdout).text;
+}
+
+export function parseInitialReviewOutput(rawText: string): ParsedReviewOutput {
+  const match = JSON_FENCE_REGEX.exec(rawText);
+  const reportMarkdown = match ? rawText.replace(JSON_FENCE_REGEX, "").trim() : rawText.trim();
+
+  let json: Record<string, unknown> = {};
+  if (match?.[1]) {
+    try {
+      const parsed = JSON.parse(match[1].trim()) as unknown;
+      if (typeof parsed === "object" && parsed !== null) {
+        json = parsed as Record<string, unknown>;
+      }
+    } catch {
+      json = {};
+    }
+  }
+
+  const rawComments = Array.isArray(json.draftComments) ? json.draftComments : [];
+  const draftComments: Array<DraftInlineComment> = [];
+  for (let i = 0; i < rawComments.length; i += 1) {
+    const entry = rawComments[i];
+    if (typeof entry !== "object" || entry === null) continue;
+    const rec = entry as Record<string, unknown>;
+    const path = typeof rec.path === "string" ? rec.path.trim() : "";
+    const body = typeof rec.body === "string" ? rec.body.trim() : "";
+    const line =
+      typeof rec.line === "number" && Number.isFinite(rec.line)
+        ? Math.max(1, Math.round(rec.line))
+        : 1;
+    if (!path || !body) continue;
+    const severity = normalizeSeverity(rec.severity);
+    if (severity === "nit") continue;
+    draftComments.push({
+      id: `comment-${i + 1}-${path.replace(/[^a-zA-Z0-9]/g, "_").slice(-24)}-${line}`,
+      path,
+      line,
+      severity,
+      confidence: normalizeConfidence(rec.confidence),
+      introducedByPr: rec.introducedByPr !== false,
+      summary:
+        typeof rec.summary === "string" && rec.summary.trim()
+          ? rec.summary.trim()
+          : body.slice(0, 120),
+      body,
+      source: typeof rec.source === "string" ? rec.source : "code-review",
+    });
+  }
+
+  const rawApproval =
+    typeof json.draftApproval === "object" && json.draftApproval !== null
+      ? (json.draftApproval as Record<string, unknown>)
+      : null;
+
+  const triageRoute = normalizeTriageRoute(json.triageRoute);
+  const draftApproval: DraftApproval | null = rawApproval
+    ? {
+        eligible:
+          rawApproval.eligible === true &&
+          triageRoute === "ai_sufficient" &&
+          draftComments.length === 0,
+        reason: typeof rawApproval.reason === "string" ? rawApproval.reason : "",
+        summaryComment:
+          typeof rawApproval.summaryComment === "string" ? rawApproval.summaryComment : "",
+        ciVerified: rawApproval.ciVerified === true,
+        ciNotes: typeof rawApproval.ciNotes === "string" ? rawApproval.ciNotes : "",
+      }
+    : null;
+
+  return {
+    reportMarkdown: reportMarkdown || "Review completed with no markdown report.",
+    whySummary: typeof json.whySummary === "string" ? json.whySummary : "",
+    howSummary: typeof json.howSummary === "string" ? json.howSummary : "",
+    scopeSummary: typeof json.scopeSummary === "string" ? json.scopeSummary : "",
+    skillStatus: typeof json.skillStatus === "string" ? json.skillStatus : "",
+    triageRoute,
+    triageReason:
+      typeof json.triageReason === "string" && json.triageReason.trim()
+        ? json.triageReason.trim()
+        : "Defaulted to human review because structured triage output was missing.",
+    draftComments,
+    draftApproval,
+  };
+}
+
+export function parseFollowUpOutput(
+  rawText: string,
+  triageRoute: ReviewTriageRoute,
+): ParsedFollowUpOutput {
+  const match = JSON_FENCE_REGEX.exec(rawText);
+  let json: Record<string, unknown> = {};
+  if (match?.[1]) {
+    try {
+      const parsed = JSON.parse(match[1].trim()) as unknown;
+      if (typeof parsed === "object" && parsed !== null) {
+        json = parsed as Record<string, unknown>;
+      }
+    } catch {
+      json = {};
+    }
+  }
+
+  const rawActions = Array.isArray(json.draftThreadActions) ? json.draftThreadActions : [];
+  const draftThreadActions: Array<DraftThreadAction> = [];
+  for (let i = 0; i < rawActions.length; i += 1) {
+    const entry = rawActions[i];
+    if (typeof entry !== "object" || entry === null) continue;
+    const rec = entry as Record<string, unknown>;
+    const threadId = typeof rec.threadId === "string" ? rec.threadId.trim() : "";
+    if (!threadId) continue;
+    const draftReply =
+      typeof rec.draftReply === "string" && rec.draftReply.trim().length > 0
+        ? rec.draftReply.trim()
+        : undefined;
+    draftThreadActions.push({
+      id: `action-${i + 1}-${threadId.slice(-12)}`,
+      threadId,
+      path: typeof rec.path === "string" ? rec.path : "",
+      line: typeof rec.line === "number" && Number.isFinite(rec.line) ? Math.round(rec.line) : null,
+      authorLogin: typeof rec.authorLogin === "string" ? rec.authorLogin : "author",
+      authorReplyPreview: typeof rec.authorReplyPreview === "string" ? rec.authorReplyPreview : "",
+      proposedAction: normalizeThreadAction(rec.proposedAction),
+      reason: typeof rec.reason === "string" ? rec.reason : "",
+      ...(draftReply !== undefined ? { draftReply } : {}),
+    });
+  }
+
+  const rawApproval =
+    typeof json.draftApproval === "object" && json.draftApproval !== null
+      ? (json.draftApproval as Record<string, unknown>)
+      : null;
+
+  const draftApproval: DraftApproval | null = rawApproval
+    ? {
+        eligible: rawApproval.eligible === true && triageRoute === "ai_sufficient",
+        reason: typeof rawApproval.reason === "string" ? rawApproval.reason : "",
+        summaryComment:
+          typeof rawApproval.summaryComment === "string" ? rawApproval.summaryComment : "",
+        ciVerified: rawApproval.ciVerified === true,
+        ciNotes: typeof rawApproval.ciNotes === "string" ? rawApproval.ciNotes : "",
+      }
+    : null;
+
+  return {
+    activityNote:
+      typeof json.activityNote === "string" && json.activityNote.trim()
+        ? json.activityNote.trim()
+        : "Follow-up verification completed.",
+    draftThreadActions,
+    draftApproval,
+  };
+}
+
+const runClaudePrint = Effect.fn("ReviewDashboardRunner.runClaudePrint")(function* (input: {
+  readonly prompt: string;
+  readonly cwd: string;
+  readonly timeout: Duration.Duration;
+  readonly operation: string;
+  readonly resumeSessionId?: string | null | undefined;
+}) {
+  const claudeBin = yield* resolveClaudeBinary();
+  const baseArgs = [
+    "-p",
+    input.prompt,
+    "--output-format",
+    "json",
+    "--permission-mode",
+    "bypassPermissions",
+  ];
+  if (input.resumeSessionId && input.resumeSessionId.trim().length > 0) {
+    const resumed = yield* runCommandCapture({
+      command: claudeBin,
+      args: ["--resume", input.resumeSessionId.trim(), ...baseArgs],
+      cwd: input.cwd,
+      timeout: input.timeout,
+      operation: input.operation,
+    }).pipe(Effect.option);
+    if (resumed._tag === "Some" && extractClaudeEnvelope(resumed.value).text.length > 0) {
+      return resumed.value;
+    }
+  }
+  return yield* runCommandCapture({
+    command: claudeBin,
+    args: baseArgs,
+    cwd: input.cwd,
+    timeout: input.timeout,
+    operation: input.operation,
+  });
+});
+
+export const runInitialCodeReview = Effect.fn("ReviewDashboardRunner.runInitialCodeReview")(
+  function* (input: {
+    readonly pr: GithubPrSnapshot;
+    readonly cwd: string;
+    readonly resumeSessionId?: string | null | undefined;
+  }) {
+    const prompt = buildInitialReviewPrompt(input.pr);
+    const stdout = yield* runClaudePrint({
+      prompt,
+      cwd: input.cwd,
+      timeout: CLAUDE_REVIEW_TIMEOUT,
+      operation: "claude.codeReviewXu",
+      resumeSessionId: input.resumeSessionId,
+    });
+    const envelope = extractClaudeEnvelope(stdout);
+    if (!envelope.text) {
+      return yield* new ReviewDashboardError({
+        operation: "claude.codeReviewXu",
+        status: 502,
+        detail: "Claude returned empty output for /code-review-xu.",
+      });
+    }
+    return {
+      ...parseInitialReviewOutput(envelope.text),
+      claudeSessionId: envelope.sessionId ?? input.resumeSessionId ?? null,
+      claudeModel: envelope.model,
+    };
+  },
+);
+
+export const runFollowUpVerification = Effect.fn("ReviewDashboardRunner.runFollowUpVerification")(
+  function* (input: {
+    readonly pr: GithubPrSnapshot;
+    readonly viewer: string;
+    readonly triageRoute: ReviewTriageRoute;
+    readonly previousSha: string | null;
+    readonly threads: ReadonlyArray<GithubReviewThread>;
+    readonly cwd: string;
+    readonly resumeSessionId?: string | null | undefined;
+  }) {
+    const prompt = buildFollowUpPrompt(input);
+    const stdout = yield* runClaudePrint({
+      prompt,
+      cwd: input.cwd,
+      timeout: CLAUDE_FOLLOWUP_TIMEOUT,
+      operation: "claude.followUpVerify",
+      resumeSessionId: input.resumeSessionId,
+    });
+    const envelope = extractClaudeEnvelope(stdout);
+    if (!envelope.text) {
+      return yield* new ReviewDashboardError({
+        operation: "claude.followUpVerify",
+        status: 502,
+        detail: "Claude returned empty output for follow-up verification.",
+      });
+    }
+    return {
+      ...parseFollowUpOutput(envelope.text, input.triageRoute),
+      claudeSessionId: envelope.sessionId ?? input.resumeSessionId ?? null,
+      claudeModel: envelope.model,
+    };
+  },
+);
