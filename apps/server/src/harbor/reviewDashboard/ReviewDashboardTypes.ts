@@ -100,6 +100,7 @@ export type ViewerUnresolvedThread = typeof ViewerUnresolvedThread.Type;
 
 export const AutoActionLogKind = Schema.Literals([
   "post_comments",
+  "status_note",
   "resolve",
   "unresolve",
   "reply",

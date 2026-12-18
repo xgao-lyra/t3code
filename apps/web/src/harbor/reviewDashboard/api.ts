@@ -75,7 +75,13 @@ export interface ViewerUnresolvedThread {
   readonly replyCount: number;
 }
 
-export type AutoActionLogKind = "post_comments" | "resolve" | "unresolve" | "reply" | "approve";
+export type AutoActionLogKind =
+  | "post_comments"
+  | "status_note"
+  | "resolve"
+  | "unresolve"
+  | "reply"
+  | "approve";
 
 export interface AutoActionLogEntry {
   readonly id: string;

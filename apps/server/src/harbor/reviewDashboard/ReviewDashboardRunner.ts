@@ -32,6 +32,7 @@ export interface ParsedReviewOutput {
   readonly skillStatus: string;
   readonly triageRoute: ReviewTriageRoute;
   readonly triageReason: string;
+  readonly statusNote: string;
   readonly draftComments: ReadonlyArray<DraftInlineComment>;
   readonly draftApproval: DraftApproval | null;
 }
@@ -80,8 +81,9 @@ function buildInitialReviewPrompt(pr: GithubPrSnapshot): string {
     "- Inspect exact-head CI checks below (and via read-only `gh` if needed) to spot failed required checks or unexpectedly skipped build/test/Cypress jobs:",
     checksSummary,
     "",
-    "- For every **critical** or **medium** finding you kept in the report that this PR introduced, draft an inline comment in Xu's voice (1–3 plain sentences, start with the point, backtick exact names, evidence not opinion, no @mentions).",
-    "- Draft a 2–4 sentence approval comment in Xu's voice explaining why the change looks safe, the main regression risk checked, and which relevant CI builds/tests actually ran (linking runs/commits where available). Set `draftApproval.eligible` to `true` ONLY when `triageRoute` is `ai_sufficient`, there are zero critical/medium blockers, and required exact-head CI checks pass with no unexpected skips.",
+    "- For every **critical** or **medium** finding you kept in the report that this PR introduced, AND up to 3 high-signal **CONFIDENT** `nit` / low-priority findings that this PR introduced, draft an inline comment in Xu's voice (1–3 plain sentences, start with the point, backtick exact names, evidence not opinion, no @mentions). Prefix every `nit` comment body with `Nit: ` so authors know it is non-blocking.",
+    "- Also write a concise 1–2 sentence `statusNote` in Xu's voice suitable to post as a top-level PR comment when not approving immediately (e.g. 'Looks clean so far, taking a closer pass on the permission change before approving; waiting on `LyraHealthStagingPreflight`.' or 'Code looks clean; waiting on `LyraHealthStagingPreflight` to finish before approving.').",
+    "- Draft a 2–4 sentence approval comment in Xu's voice explaining why the change looks safe, the main regression risk checked, and which relevant CI builds/tests actually ran (linking runs/commits where available). Set `draftApproval.eligible` to `true` ONLY when `triageRoute` is `ai_sufficient`, there are zero critical/medium blockers (nits do not block approval), and required exact-head CI checks pass with no unexpected skips.",
     "",
     "At the very end of your response, include ONE fenced block tagged exactly `harbor-review-json` containing valid JSON matching this schema:",
     "```harbor-review-json",
@@ -92,11 +94,12 @@ function buildInitialReviewPrompt(pr: GithubPrSnapshot): string {
     '  "skillStatus": "which of the 4 skills ran",',
     '  "triageRoute": "human_review" | "ai_sufficient",',
     '  "triageReason": "1-3 sentence concrete rationale tied to changed files/lines",',
+    '  "statusNote": "1-2 sentence top-level note in Xu voice when not approving immediately",',
     '  "draftComments": [',
     "    {",
     '      "path": "relative/file/path.ts",',
     '      "line": 42,',
-    '      "severity": "critical" | "medium",',
+    '      "severity": "critical" | "medium" | "nit",',
     '      "confidence": "CONFIDENT" | "UNCERTAIN",',
     '      "introducedByPr": true,',
     '      "summary": "one-line summary",',
@@ -268,26 +271,33 @@ export function parseInitialReviewOutput(rawText: string): ParsedReviewOutput {
 
   const rawComments = Array.isArray(json.draftComments) ? json.draftComments : [];
   const draftComments: Array<DraftInlineComment> = [];
+  let nitCount = 0;
   for (let i = 0; i < rawComments.length; i += 1) {
     const entry = rawComments[i];
     if (typeof entry !== "object" || entry === null) continue;
     const rec = entry as Record<string, unknown>;
     const path = typeof rec.path === "string" ? rec.path.trim() : "";
-    const body = typeof rec.body === "string" ? rec.body.trim() : "";
+    const rawBody = typeof rec.body === "string" ? rec.body.trim() : "";
     const line =
       typeof rec.line === "number" && Number.isFinite(rec.line)
         ? Math.max(1, Math.round(rec.line))
         : 1;
-    if (!path || !body) continue;
+    if (!path || !rawBody) continue;
     const severity = normalizeSeverity(rec.severity);
-    if (severity === "nit") continue;
+    const confidence = normalizeConfidence(rec.confidence);
+    const introducedByPr = rec.introducedByPr !== false;
+    if (severity === "nit") {
+      if (confidence !== "CONFIDENT" || !introducedByPr || nitCount >= 3) continue;
+      nitCount += 1;
+    }
+    const body = severity === "nit" && !/^nit:/i.test(rawBody) ? `Nit: ${rawBody}` : rawBody;
     draftComments.push({
       id: `comment-${i + 1}-${path.replace(/[^a-zA-Z0-9]/g, "_").slice(-24)}-${line}`,
       path,
       line,
       severity,
-      confidence: normalizeConfidence(rec.confidence),
-      introducedByPr: rec.introducedByPr !== false,
+      confidence,
+      introducedByPr,
       summary:
         typeof rec.summary === "string" && rec.summary.trim()
           ? rec.summary.trim()
@@ -303,12 +313,11 @@ export function parseInitialReviewOutput(rawText: string): ParsedReviewOutput {
       : null;
 
   const triageRoute = normalizeTriageRoute(json.triageRoute);
+  const hasBlockingComments = draftComments.some((c) => c.severity !== "nit");
   const draftApproval: DraftApproval | null = rawApproval
     ? {
         eligible:
-          rawApproval.eligible === true &&
-          triageRoute === "ai_sufficient" &&
-          draftComments.length === 0,
+          rawApproval.eligible === true && triageRoute === "ai_sufficient" && !hasBlockingComments,
         reason: typeof rawApproval.reason === "string" ? rawApproval.reason : "",
         summaryComment:
           typeof rawApproval.summaryComment === "string" ? rawApproval.summaryComment : "",
@@ -328,6 +337,7 @@ export function parseInitialReviewOutput(rawText: string): ParsedReviewOutput {
       typeof json.triageReason === "string" && json.triageReason.trim()
         ? json.triageReason.trim()
         : "Defaulted to human review because structured triage output was missing.",
+    statusNote: typeof json.statusNote === "string" ? json.statusNote.trim() : "",
     draftComments,
     draftApproval,
   };

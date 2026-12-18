@@ -602,7 +602,9 @@ function PrDetailPane({
   readonly onResolveViewerThread: (threadId: string) => void;
 }) {
   const gt = useGT();
-  const [deselectedIds, setDeselectedIds] = useState<ReadonlyArray<string>>([]);
+  const [deselectedIds, setDeselectedIds] = useState<ReadonlyArray<string>>(() =>
+    item.draftComments.filter((c) => c.severity === "nit").map((c) => c.id),
+  );
   const [editedComments, setEditedComments] = useState<Readonly<Record<string, string>>>({});
   const [approvalDraftOverride, setApprovalDraftOverride] = useState<string | null>(null);
   const [replyOverrides, setReplyOverrides] = useState<Readonly<Record<string, string>>>({});
@@ -964,6 +966,8 @@ function PrDetailPane({
                             <T>Auto-approved</T>
                           ) : entry.kind === "post_comments" ? (
                             <T>Auto-posted</T>
+                          ) : entry.kind === "status_note" ? (
+                            <T>Auto-noted</T>
                           ) : entry.kind === "resolve" ? (
                             <T>Auto-resolved</T>
                           ) : entry.kind === "unresolve" ? (
@@ -1432,7 +1436,13 @@ function PrDetailPane({
                             ) : null}
                             <Badge
                               size="sm"
-                              variant={comment.severity === "critical" ? "error" : "warning"}
+                              variant={
+                                comment.severity === "critical"
+                                  ? "error"
+                                  : comment.severity === "medium"
+                                    ? "warning"
+                                    : "secondary"
+                              }
                             >
                               {comment.severity}
                             </Badge>
@@ -2109,8 +2119,9 @@ export function ReviewDashboardPage() {
             />
             <TooltipPopup>
               <T>
-                Auto-post comments, resolve threads, and approve AI-sufficient PRs on GitHub.
-                Human-review PRs always stay draft-only.
+                Auto-post review comments and status notes on all reviewed PRs, resolve addressed
+                threads, and auto-approve AI-sufficient PRs. Human-review PRs always wait for your
+                approval.
               </T>
             </TooltipPopup>
           </Tooltip>

@@ -745,12 +745,16 @@ export const postPrInlineReview = Effect.fn("ReviewDashboardGithub.postPrInlineR
       commit_id: input.headSha,
       event: "COMMENT",
       body: input.summaryBody,
-      comments: input.comments.map((c) => ({
-        path: c.path,
-        line: Math.max(1, Math.round(c.line)),
-        side: "RIGHT",
-        body: c.body,
-      })),
+      ...(input.comments.length > 0
+        ? {
+            comments: input.comments.map((c) => ({
+              path: c.path,
+              line: Math.max(1, Math.round(c.line)),
+              side: "RIGHT",
+              body: c.body,
+            })),
+          }
+        : {}),
     };
     const stdin = yield* encodeJsonObject(payload, "github.postInlineReview");
     const out = yield* runCommandCapture({
@@ -778,27 +782,57 @@ export const approveGithubPr = Effect.fn("ReviewDashboardGithub.approvePr")(func
   readonly number: number;
   readonly headSha: string;
   readonly body: string;
+  readonly comments?: ReadonlyArray<DraftInlineComment> | undefined;
 }) {
   const trimmedBody = input.body.trim();
-  const payload = {
-    commit_id: input.headSha,
-    event: "APPROVE",
-    ...(trimmedBody.length > 0 ? { body: trimmedBody } : {}),
-  };
-  const stdin = yield* encodeJsonObject(payload, "github.approvePr");
-  yield* runCommandCapture({
-    command: "gh",
-    args: [
-      "api",
-      "--method",
-      "POST",
-      `repos/${input.repo}/pulls/${input.number}/reviews`,
-      "--input",
-      "-",
-    ],
-    stdin,
-    operation: "github.approvePr",
+  const inlineComments = input.comments ?? [];
+  const postApproval = Effect.fn("ReviewDashboardGithub.postApproval")(function* (
+    body: string,
+    comments: ReadonlyArray<DraftInlineComment>,
+  ) {
+    const payload = {
+      commit_id: input.headSha,
+      event: "APPROVE",
+      ...(body.length > 0 ? { body } : {}),
+      ...(comments.length > 0
+        ? {
+            comments: comments.map((c) => ({
+              path: c.path,
+              line: Math.max(1, Math.round(c.line)),
+              side: "RIGHT",
+              body: c.body,
+            })),
+          }
+        : {}),
+    };
+    const stdin = yield* encodeJsonObject(payload, "github.approvePr");
+    yield* runCommandCapture({
+      command: "gh",
+      args: [
+        "api",
+        "--method",
+        "POST",
+        `repos/${input.repo}/pulls/${input.number}/reviews`,
+        "--input",
+        "-",
+      ],
+      stdin,
+      operation: "github.approvePr",
+    });
   });
+
+  if (inlineComments.length === 0) {
+    yield* postApproval(trimmedBody, []);
+    return;
+  }
+
+  const withInline = yield* postApproval(trimmedBody, inlineComments).pipe(Effect.option);
+  if (withInline._tag === "Some") return;
+
+  // Fallback if an inline nit line is outside the PR diff hunk: include nits in the approval body.
+  const nitSection = inlineComments.map((c) => `- \`${c.path}:${c.line}\`: ${c.body}`).join("\n");
+  const fallbackBody = [trimmedBody, nitSection].filter((part) => part.length > 0).join("\n\n");
+  yield* postApproval(fallbackBody, []);
 });
 
 export const mergeGithubPr = Effect.fn("ReviewDashboardGithub.mergePr")(function* (input: {

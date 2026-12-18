@@ -9,7 +9,7 @@ import {
 import { pacificSyncSlot } from "./ReviewDashboardSchedule.ts";
 
 describe("ReviewDashboardRunner parsing", () => {
-  it("extracts report markdown, keeps only critical/medium drafts, and enforces approval guardrails", () => {
+  it("extracts report markdown, keeps critical/medium and confident nits, and enforces approval guardrails", () => {
     const raw = [
       "## Why",
       "Fixes payout leak.",
@@ -22,6 +22,7 @@ describe("ReviewDashboardRunner parsing", () => {
         skillStatus: "4/4 ran",
         triageRoute: "ai_sufficient",
         triageReason: "Small serializer fix with full test coverage.",
+        statusNote: "Looks clean so far, waiting on CI.",
         draftComments: [
           {
             path: "app/views.py",
@@ -40,7 +41,17 @@ describe("ReviewDashboardRunner parsing", () => {
             confidence: "CONFIDENT",
             introducedByPr: true,
             summary: "Rename variable",
-            body: "Nit: rename `x`.",
+            body: "rename `x`.",
+            source: "code-review",
+          },
+          {
+            path: "app/views.py",
+            line: 15,
+            severity: "nit",
+            confidence: "UNCERTAIN",
+            introducedByPr: true,
+            summary: "Speculative nit",
+            body: "maybe tweak style.",
             source: "code-review",
           },
         ],
@@ -58,8 +69,11 @@ describe("ReviewDashboardRunner parsing", () => {
     const parsed = parseInitialReviewOutput(raw);
     expect(parsed.reportMarkdown).toBe("## Why\nFixes payout leak.");
     expect(parsed.triageRoute).toBe("ai_sufficient");
-    expect(parsed.draftComments).toHaveLength(1);
+    expect(parsed.statusNote).toBe("Looks clean so far, waiting on CI.");
+    expect(parsed.draftComments).toHaveLength(2);
     expect(parsed.draftComments[0]?.severity).toBe("critical");
+    expect(parsed.draftComments[1]?.severity).toBe("nit");
+    expect(parsed.draftComments[1]?.body).toBe("Nit: rename `x`.");
     // Approval must never be eligible while critical/medium findings exist.
     expect(parsed.draftApproval?.eligible).toBe(false);
   });
