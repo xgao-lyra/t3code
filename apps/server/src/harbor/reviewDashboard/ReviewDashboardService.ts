@@ -172,7 +172,7 @@ function computeFollowUpSignature(snap: GithubPrSnapshot): string {
     .map((c) => `${c.name}:${c.status}:${c.conclusion ?? ""}`)
     .toSorted()
     .join("|");
-  return `${snap.headSha}::${threadSig}::${checkSig}`;
+  return `v2::${snap.headSha}::${threadSig}::${checkSig}`;
 }
 
 function enrichThreadActionsFromSnapshot(
@@ -1092,8 +1092,20 @@ const make = Effect.gen(function* () {
     const baselineSha = record.lastReviewedSha ?? record.viewerReviewedSha;
     const headChanged = baselineSha !== null && live.headSha !== baselineSha;
     const hasReplies = reviewerThreads.some((t) => t.comments.length > 1);
+    const waitingForCiOnAiSufficient =
+      record.triageRoute === "ai_sufficient" &&
+      record.lastReviewedSha === live.headSha &&
+      record.draftApproval?.ciVerified !== true &&
+      !record.draftApproval?.approvedAt &&
+      record.draftComments.every((c) => Boolean(c.postedAt) || c.severity === "nit");
+    const checksNowCompleted =
+      live.checks.length > 0 &&
+      live.checks.every(
+        (c) => c.status.toUpperCase() === "COMPLETED" || (c.conclusion ?? "").trim().length > 0,
+      );
+    const ciReadyForRecheck = waitingForCiOnAiSufficient && checksNowCompleted;
 
-    if (!headChanged && !hasReplies) {
+    if (!headChanged && !hasReplies && !ciReadyForRecheck) {
       yield* updateRecord(key, (prev) => ({
         ...buildRecordFromSnapshot(live, prev, nowIso, viewer),
         lastCheckedAt: nowIso,

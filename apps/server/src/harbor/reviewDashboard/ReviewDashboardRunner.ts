@@ -135,7 +135,10 @@ function buildFollowUpPrompt(input: {
     .join("\n");
 
   const checksSummary = input.pr.checks
-    .map((c) => `- ${c.name}: ${c.status}/${c.conclusion ?? "pending"}`)
+    .map(
+      (c) =>
+        `- ${c.name}: ${c.status}/${c.conclusion ?? "pending"}${c.detailsUrl ? ` (${c.detailsUrl})` : ""}`,
+    )
     .join("\n");
 
   return [
@@ -154,7 +157,7 @@ function buildFollowUpPrompt(input: {
     "Task:",
     "1. Use read-only `gh` commands if needed to inspect commits/diffs since the previous head and verify whether each open concern from the reviewer was truly addressed or validly answered.",
     "2. For each review thread needing action, propose `resolve` (if truly addressed in code or valid reasoned reply), `unresolve` (if resolved prematurely without fixing), or `reply` (if still open and needs a concise follow-up in Xu's voice). Never propose editing an already resolved comment.",
-    "3. Evaluate whether the PR is now eligible for approval (`ai_sufficient` only, zero remaining blockers, exact-head required CI checks passing with no unexpected skips).",
+    "3. Evaluate whether the PR is now eligible for approval (`ai_sufficient` only, zero remaining blockers, exact-head required CI checks passing with no unexpected skips). If previously pending CI checks have now finished on this head, inspect their results, set `ciVerified` and `eligible` accordingly, and write a final approval `summaryComment` citing the completed runs (never say CI is still pending when it has passed).",
     "",
     "Return ONE fenced `harbor-review-json` block:",
     "```harbor-review-json",
