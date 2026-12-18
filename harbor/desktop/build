@@ -3,9 +3,12 @@
 
 import json
 import plistlib
+import re
 import shutil
+import socket
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -106,6 +109,56 @@ def app_icon(staging, resources):
                    check=True)
 
 
+def verify_startup(resources):
+    """Require the same private handshake as main.swift before replacing a working app."""
+    node = resources / "node/bin/node"
+    server = resources / "server"
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+
+    with tempfile.TemporaryDirectory() as home, tempfile.TemporaryFile() as log:
+        # Never let the test inherit the developer's credentials, profile or node options.
+        env = {"HOME": home, "TMPDIR": home, "PATH": f"{node.parent}:/usr/bin:/bin:/usr/sbin:/sbin",
+               "NODE_CHANNEL_FD": "0", "NODE_CHANNEL_SERIALIZATION_MODE": "json"}
+        command = [node, "--import", (server / "parent.mjs").as_uri(), server / "dist/bin.mjs",
+                   "--port", str(port), "--host", "127.0.0.1", "--base-dir", home,
+                   "--no-browser", "--no-auto-bootstrap-project-from-cwd"]
+        channel, child = socket.socketpair()
+        with channel, child:
+            proc = subprocess.Popen(command, cwd=home, env=env, stdin=child, stdout=log, stderr=log)
+            child.close()
+            try:
+                deadline = time.monotonic() + 60
+                data = b""
+                while b"\n" not in data and len(data) < 8192:
+                    channel.settimeout(max(0, deadline - time.monotonic()))
+                    chunk = channel.recv(8192 - len(data))
+                    if not chunk:
+                        break
+                    data += chunk
+                if b"\n" not in data or len(data) >= 8192:
+                    raise ValueError()
+                packet = json.loads(data.split(b"\n", 1)[0])
+                prefix = f"http://127.0.0.1:{port}/pair#token="
+                url = packet.get("pairingUrl", "")
+                if packet.get("type") != "harbor-open" or not url.startswith(prefix) or url == prefix:
+                    raise ValueError()
+            except (OSError, ValueError, AttributeError):
+                # The full server output and pairing link must stay private.
+                log.seek(0)
+                error = re.search(rb"Service not found: [a-zA-Z0-9_./-]+", log.read(1024 * 1024))
+                detail = error.group().decode() if error else "no valid startup handshake"
+                raise SystemExit(f"Packaged Harbor server failed to start ({detail}).") from None
+            finally:
+                channel.close()  # parent.mjs shuts down the child on disconnect.
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
+
+
 def package(staging):
     bundle = staging / OUTPUT.name
     contents = bundle / "Contents"
@@ -143,6 +196,7 @@ def package(staging):
         raise SystemExit("Refusing to sign an app with unexpected symlinks")
     subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", "--timestamp=none", bundle], check=True)
     subprocess.run(["/usr/bin/codesign", "--verify", "--strict", bundle], check=True)
+    verify_startup(resources)
 
     if OUTPUT.is_symlink():
         raise SystemExit("Unexpected symlink at output path")
