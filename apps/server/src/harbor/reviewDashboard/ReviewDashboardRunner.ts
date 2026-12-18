@@ -22,7 +22,7 @@ import {
 export const CLAUDE_REVIEW_MODEL = "claude-opus-5-5";
 export const CLAUDE_REVIEW_EFFORT = "xhigh";
 
-const CLAUDE_REVIEW_TIMEOUT = Duration.minutes(12);
+const CLAUDE_REVIEW_TIMEOUT = Duration.minutes(30);
 const CLAUDE_FOLLOWUP_TIMEOUT = Duration.minutes(6);
 
 const JSON_FENCE_REGEX = /```harbor-review-json\s*([\s\S]*?)```/u;
@@ -448,9 +448,14 @@ const runClaudePrint = Effect.fn("ReviewDashboardRunner.runClaudePrint")(functio
       cwd: input.cwd,
       timeout: input.timeout,
       operation: input.operation,
-    }).pipe(Effect.option);
-    if (resumed._tag === "Some" && extractClaudeEnvelope(resumed.value).text.length > 0) {
-      return resumed.value;
+    }).pipe(
+      Effect.catchIf(
+        (error) => error.status !== 504 || input.operation !== "claude.codeReviewXu",
+        () => Effect.succeed(null),
+      ),
+    );
+    if (resumed && extractClaudeEnvelope(resumed).text.length > 0) {
+      return resumed;
     }
   }
   return yield* runCommandCapture({
@@ -475,7 +480,17 @@ export const runInitialCodeReview = Effect.fn("ReviewDashboardRunner.runInitialC
       timeout: CLAUDE_REVIEW_TIMEOUT,
       operation: "claude.codeReviewXu",
       resumeSessionId: input.resumeSessionId,
-    });
+    }).pipe(
+      Effect.mapError((error) =>
+        error.status === 504
+          ? new ReviewDashboardError({
+              operation: error.operation,
+              status: error.status,
+              detail: `Claude did not finish the code review within ${Duration.toMinutes(CLAUDE_REVIEW_TIMEOUT)} minutes. This run posted no comments or approval. You can retry the review.`,
+            })
+          : error,
+      ),
+    );
     const envelope = extractClaudeEnvelope(stdout);
     if (!envelope.text) {
       return yield* new ReviewDashboardError({
