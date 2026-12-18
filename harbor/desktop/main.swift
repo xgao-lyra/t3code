@@ -2,6 +2,7 @@ import AppKit
 import WebKit
 
 private let port = 39831
+private let zoomKey = "HarborPageZoom"
 private let origin = URL(string: "http://127.0.0.1:\(port)")!
 private let profile = FileManager.default.homeDirectoryForCurrentUser
     .appendingPathComponent("Library/Application Support/Harbor Code", isDirectory: true)
@@ -82,10 +83,22 @@ final class Harbor: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUID
         NSApp.mainMenu = bar
     }
 
+    private var savedZoom: CGFloat {
+        let raw = UserDefaults.standard.double(forKey: zoomKey)
+        guard raw >= 0.6 && raw <= 2.0 else { return 1 }
+        return CGFloat((raw * 100).rounded() / 100)
+    }
+
+    private func applyZoom(_ value: CGFloat) {
+        let clamped = (min(2.0, max(0.6, value)) * 100).rounded() / 100
+        UserDefaults.standard.set(Double(clamped), forKey: zoomKey)
+        web?.pageZoom = clamped
+    }
+
     @objc private func reload() { web?.reload() }
-    @objc private func larger() { if let web { web.pageZoom = min(2, web.pageZoom + 0.1) } }
-    @objc private func smaller() { if let web { web.pageZoom = max(0.6, web.pageZoom - 0.1) } }
-    @objc private func normalSize() { web?.pageZoom = 1 }
+    @objc private func larger() { applyZoom((web?.pageZoom ?? savedZoom) + 0.1) }
+    @objc private func smaller() { applyZoom((web?.pageZoom ?? savedZoom) - 0.1) }
+    @objc private func normalSize() { applyZoom(1) }
     @objc private func showData() { NSWorkspace.shared.open(profile) }
     @objc private func restartLocal() { changeMode(false) }
     @objc private func toggleNetwork() { changeMode(!lan) }
@@ -199,6 +212,7 @@ final class Harbor: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUID
         received.removeAll()
         opening = false
         let browser = WKWebView()
+        browser.pageZoom = savedZoom
         browser.navigationDelegate = self
         browser.uiDelegate = self
         browser.allowsBackForwardNavigationGestures = true
