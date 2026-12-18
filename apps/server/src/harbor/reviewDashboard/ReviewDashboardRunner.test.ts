@@ -356,4 +356,87 @@ describe("deriveViewerReviewStatus", () => {
       ).waitingOnAuthor,
     ).toBe(false);
   });
+
+  it("treats a top-level PR conversation comment on current head as Commented + waitingOnAuthor until a human replies", () => {
+    const base: GithubPrSnapshot = {
+      repo: "LyraHealth/LyraWebAPI",
+      number: 12910,
+      url: "https://github.com/LyraHealth/LyraWebAPI/pull/12910",
+      title: "Check CSM selected account",
+      author: "isaiah-lyra",
+      isDraft: false,
+      state: "OPEN",
+      headSha: "0bfe8e13",
+      headCommittedAt: "2026-12-18T14:00:00Z",
+      baseBranch: "staging",
+      createdAt: "2026-12-18T14:00:00Z",
+      updatedAt: "2026-12-18T15:52:43Z",
+      additions: 34,
+      deletions: 15,
+      changedFiles: 2,
+      individualRequestedReviewers: ["xgao-lyra", "myao-lyra"],
+      checks: [],
+      reviews: [],
+      reviewThreads: [],
+      issueComments: [
+        {
+          id: "c-bot",
+          author: "lyrareadonly",
+          isBot: true,
+          body: "Code coverage: 89.29%",
+          createdAt: "2026-12-18T14:37:15Z",
+          url: null,
+        },
+        {
+          id: "c-viewer",
+          author: "xgao-lyra",
+          isBot: false,
+          body: "LGTM, @myao-lyra please review.",
+          createdAt: "2026-12-18T15:52:43Z",
+          url: null,
+        },
+        {
+          id: "c-bot-after",
+          author: "github-actions",
+          isBot: true,
+          body: "Bot note after viewer",
+          createdAt: "2026-12-18T15:55:00Z",
+          url: null,
+        },
+      ],
+    };
+
+    const status = deriveViewerReviewStatus(base, "xgao-lyra");
+    expect(status.state).toBe("COMMENTED");
+    expect(status.waitingOnAuthor).toBe(true);
+
+    const afterHumanReply = deriveViewerReviewStatus(
+      {
+        ...base,
+        issueComments: [
+          ...(base.issueComments ?? []),
+          {
+            id: "c-human",
+            author: "myao-lyra",
+            isBot: false,
+            body: "Checking now, one question...",
+            createdAt: "2026-12-18T16:10:00Z",
+            url: null,
+          },
+        ],
+      },
+      "xgao-lyra",
+    );
+    expect(afterHumanReply.waitingOnAuthor).toBe(false);
+
+    const afterNewCommit = deriveViewerReviewStatus(
+      {
+        ...base,
+        headSha: "newcommit99",
+        headCommittedAt: "2026-12-18T16:20:00Z",
+      },
+      "xgao-lyra",
+    );
+    expect(afterNewCommit.waitingOnAuthor).toBe(false);
+  });
 });
