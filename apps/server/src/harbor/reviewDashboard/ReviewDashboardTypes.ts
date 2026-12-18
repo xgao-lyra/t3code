@@ -168,6 +168,7 @@ export const PrReviewRecord = Schema.Struct({
   lastReviewedAt: Schema.NullOr(Schema.String),
   lastCheckedAt: Schema.NullOr(Schema.String),
   lastFollowUpSignature: Schema.NullOr(Schema.String),
+  lastReadSignature: Schema.optional(Schema.NullOr(Schema.String)),
   lastActivityNote: Schema.NullOr(Schema.String),
   autoActions: Schema.optional(Schema.Array(AutoActionLogEntry)),
   error: Schema.NullOr(Schema.String),

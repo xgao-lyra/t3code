@@ -97,6 +97,11 @@ const ResolveThreadBody = Schema.Struct({
   threadId: Schema.String,
 });
 
+const MarkReadBody = Schema.Struct({
+  key: Schema.String,
+  signature: Schema.NullOr(Schema.String),
+});
+
 const getSnapshotRoute = HttpRouter.add(
   "GET",
   "/api/harbor/reviews",
@@ -286,6 +291,19 @@ const closeRoute = HttpRouter.add(
   }),
 );
 
+const markReadRoute = HttpRouter.add(
+  "POST",
+  "/api/harbor/reviews/read",
+  Effect.gen(function* () {
+    const denied = yield* requireScope(AuthOrchestrationOperateScope);
+    if (denied !== null) return denied;
+    const body = yield* readBodyJson(MarkReadBody);
+    if (body === null) return jsonResponse({ error: "invalid_body" }, 400);
+    const service = yield* ReviewDashboardService.ReviewDashboardService;
+    return yield* handleServiceResult(service.markRead(body));
+  }),
+);
+
 export const layer = Layer.mergeAll(
   getSnapshotRoute,
   syncRoute,
@@ -299,6 +317,7 @@ export const layer = Layer.mergeAll(
   approveRoute,
   mergeRoute,
   closeRoute,
+  markReadRoute,
   threadActionRoute,
   resolveThreadRoute,
   continueReviewRoute,

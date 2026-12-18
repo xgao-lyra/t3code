@@ -19,6 +19,9 @@ import {
   type ReviewTriageRoute,
 } from "./ReviewDashboardTypes.ts";
 
+export const CLAUDE_REVIEW_MODEL = "claude-opus-5-5";
+export const CLAUDE_REVIEW_EFFORT = "xhigh";
+
 const CLAUDE_REVIEW_TIMEOUT = Duration.minutes(12);
 const CLAUDE_FOLLOWUP_TIMEOUT = Duration.minutes(6);
 
@@ -239,10 +242,17 @@ export function extractClaudeEnvelope(rawStdout: string): ClaudeEnvelope {
         ? parsed.model.trim()
         : null;
     if (!model && typeof parsed.modelUsage === "object" && parsed.modelUsage !== null) {
-      const firstKey = Object.keys(parsed.modelUsage as Record<string, unknown>)[0];
-      if (firstKey) model = firstKey;
+      const keys = Object.keys(parsed.modelUsage as Record<string, unknown>);
+      const preferred =
+        keys.find((k) => k === CLAUDE_REVIEW_MODEL) ??
+        keys.find((k) => !/haiku|fable/i.test(k)) ??
+        keys[0];
+      if (preferred) model = preferred;
     }
-    return { text, sessionId, model };
+    if (model && /haiku|fable/i.test(model)) {
+      model = CLAUDE_REVIEW_MODEL;
+    }
+    return { text, sessionId, model: model ?? CLAUDE_REVIEW_MODEL };
   } catch {
     // Plain text fallback when CLI outputs non-JSON text.
   }
@@ -420,6 +430,10 @@ const runClaudePrint = Effect.fn("ReviewDashboardRunner.runClaudePrint")(functio
 }) {
   const claudeBin = yield* resolveClaudeBinary();
   const baseArgs = [
+    "--model",
+    CLAUDE_REVIEW_MODEL,
+    "--effort",
+    CLAUDE_REVIEW_EFFORT,
     "-p",
     input.prompt,
     "--output-format",

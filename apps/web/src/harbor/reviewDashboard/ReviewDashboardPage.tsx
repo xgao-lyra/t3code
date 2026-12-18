@@ -12,6 +12,8 @@ import {
   EyeIcon,
   EyeOffIcon,
   ExternalLinkIcon,
+  MailIcon,
+  MailOpenIcon,
   MessageSquareIcon,
   MessageSquareWarningIcon,
   PlayIcon,
@@ -58,6 +60,7 @@ import {
   continuePrReviewSession,
   executePrThreadAction,
   fetchReviewDashboard,
+  markPrRead,
   mergePrOnGithub,
   postPrDraftComments,
   resolvePrViewerThread,
@@ -173,6 +176,37 @@ function isWaitingOnAuthor(item: PrReviewRecord): boolean {
 
 function viewerUnresolvedCount(item: PrReviewRecord): number {
   return item.viewerUnresolvedThreads?.length ?? 0;
+}
+
+function computeReadSignature(item: PrReviewRecord): string {
+  const unresolvedSig = (item.viewerUnresolvedThreads ?? [])
+    .map((t) => `${t.threadId}:${t.replyCount}:${t.latestReplyAt ?? ""}`)
+    .toSorted()
+    .join(",");
+  const draftsSig = item.draftComments.map((c) => `${c.id}:${c.postedAt ? 1 : 0}`).join(",");
+  const actionsSig = item.draftThreadActions
+    .map((a) => `${a.id}:${a.executedAt ? 1 : 0}`)
+    .join(",");
+  return [
+    item.headSha,
+    item.lastReviewedSha ?? "",
+    item.lastReviewedAt ?? "",
+    item.viewerReviewState ?? "",
+    item.viewerWaitingOnAuthor ? "1" : "0",
+    unresolvedSig,
+    String(item.viewerResolvedThreads?.length ?? 0),
+    draftsSig,
+    actionsSig,
+    item.draftApproval?.eligible ? "1" : "0",
+    item.draftApproval?.ciVerified ? "1" : "0",
+    item.draftApproval?.approvedAt ?? "",
+    String(item.autoActions?.length ?? 0),
+    item.lastActivityNote ?? "",
+  ].join("|");
+}
+
+function isPrUnread(item: PrReviewRecord): boolean {
+  return item.lastReadSignature !== computeReadSignature(item);
 }
 
 function ViewerStateBadge({ item }: { readonly item: PrReviewRecord }) {
@@ -444,18 +478,21 @@ function PrQueueRow({
   item,
   isQueued,
   isStarredAuthor,
+  showUnread,
   selected,
   onSelect,
 }: {
   readonly item: PrReviewRecord;
   readonly isQueued: boolean;
   readonly isStarredAuthor: boolean;
+  readonly showUnread: boolean;
   readonly selected: boolean;
   readonly onSelect: () => void;
 }) {
   const unposted = unpostedCommentCount(item);
   const pendingActions = pendingActionCount(item);
   const unresolvedMine = viewerUnresolvedCount(item);
+  const unread = showUnread && isPrUnread(item);
   const autoActions = item.autoActions ?? [];
   const wasAutoApproved = autoActions.some((a) => a.kind === "approve");
   const approvalReady =
@@ -480,14 +517,26 @@ function PrQueueRow({
       )}
     >
       <div className="flex items-center justify-between gap-2">
-        <span className="truncate text-xs font-medium text-muted-foreground">
-          {item.repo} <span className="text-foreground/70">#{item.number}</span>
+        <span className="flex min-w-0 items-center gap-1.5 truncate text-xs font-medium text-muted-foreground">
+          {unread ? (
+            <span className="size-2 shrink-0 rounded-full bg-primary" aria-hidden="true" />
+          ) : null}
+          <span className="truncate">
+            {item.repo} <span className="text-foreground/70">#{item.number}</span>
+          </span>
         </span>
         <span className="shrink-0 text-2xs text-muted-foreground">
           {formatRelativeAge(item.createdAt)}
         </span>
       </div>
-      <div className="line-clamp-2 text-sm font-medium leading-snug text-foreground">
+      <div
+        className={cn(
+          "line-clamp-2 text-sm leading-snug",
+          showUnread && !unread
+            ? "font-medium text-foreground/75"
+            : "font-semibold text-foreground",
+        )}
+      >
         {item.title}
       </div>
       <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
@@ -575,10 +624,12 @@ function PrDetailPane({
   isRunning,
   isQueued,
   isStarredAuthor,
+  showUnreadControl,
   originThread,
   busyAction,
   onBackMobile,
   onToggleStarAuthor,
+  onToggleRead,
   onOpenChat,
   onRunReview,
   onCancelReview,
@@ -594,10 +645,12 @@ function PrDetailPane({
   readonly isRunning: boolean;
   readonly isQueued: boolean;
   readonly isStarredAuthor: boolean;
+  readonly showUnreadControl: boolean;
   readonly originThread: EnvironmentThreadShell | null;
   readonly busyAction: string | null;
   readonly onBackMobile: () => void;
   readonly onToggleStarAuthor: () => void;
+  readonly onToggleRead: () => void;
   readonly onOpenChat: () => void;
   readonly onRunReview: () => void;
   readonly onCancelReview: () => void;
@@ -818,6 +871,26 @@ function PrDetailPane({
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
+          {showUnreadControl ? (
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    disabled={busyAction !== null}
+                    onClick={onToggleRead}
+                    aria-label={isPrUnread(item) ? gt`Mark as read` : gt`Mark as unread`}
+                  />
+                }
+              >
+                {isPrUnread(item) ? <MailOpenIcon /> : <MailIcon />}
+              </TooltipTrigger>
+              <TooltipPopup>
+                {isPrUnread(item) ? <T>Mark as read</T> : <T>Mark as unread</T>}
+              </TooltipPopup>
+            </Tooltip>
+          ) : null}
           {originThread ? (
             <Tooltip>
               <TooltipTrigger
@@ -1951,6 +2024,26 @@ export function ReviewDashboardPage() {
           ? waitingOpenItems
           : actionableOpenItems;
 
+  const showUnreadState = filter === "review" || filter === "waiting";
+
+  const setItemReadState = (item: PrReviewRecord, read: boolean) => {
+    const nextSignature = read ? computeReadSignature(item) : null;
+    if ((item.lastReadSignature ?? null) === nextSignature) return;
+    setSnapshot((prev) =>
+      prev
+        ? {
+            ...prev,
+            items: prev.items.map((entry) =>
+              entry.key === item.key ? { ...entry, lastReadSignature: nextSignature } : entry,
+            ),
+          }
+        : prev,
+    );
+    void markPrRead(item.key, nextSignature).then((res) => {
+      if (res.ok) setSnapshot(res.data);
+    });
+  };
+
   const activeItem = filteredItems.find((i) => i.key === selectedKey) ?? filteredItems[0] ?? null;
 
   const runAction = async (
@@ -2287,10 +2380,14 @@ export function ReviewDashboardPage() {
                     item={item}
                     isQueued={snapshot?.queuedRunKeys.includes(item.key) ?? false}
                     isStarredAuthor={isAuthorStarred(item.author)}
+                    showUnread={showUnreadState}
                     selected={activeItem?.key === item.key}
                     onSelect={() => {
                       setSelectedKey(item.key);
                       setMobileDetailOpen(true);
+                      if (showUnreadState) {
+                        setItemReadState(item, true);
+                      }
                     }}
                   />
                 ))}
@@ -2314,9 +2411,13 @@ export function ReviewDashboardPage() {
                 }
                 isQueued={snapshot?.queuedRunKeys.includes(activeItem.key) ?? false}
                 isStarredAuthor={isAuthorStarred(activeItem.author)}
+                showUnreadControl={showUnreadState}
                 originThread={activeOriginThread}
                 busyAction={busyAction}
                 onBackMobile={() => setMobileDetailOpen(false)}
+                onToggleRead={() => {
+                  setItemReadState(activeItem, isPrUnread(activeItem));
+                }}
                 onToggleStarAuthor={() => {
                   const author = activeItem.author;
                   const currentlyStarred = isAuthorStarred(author);

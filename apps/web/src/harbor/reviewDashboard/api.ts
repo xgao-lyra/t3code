@@ -142,6 +142,7 @@ export interface PrReviewRecord {
   readonly lastReviewedAt: string | null;
   readonly lastCheckedAt: string | null;
   readonly lastFollowUpSignature: string | null;
+  readonly lastReadSignature?: string | null;
   readonly lastActivityNote: string | null;
   readonly autoActions?: ReadonlyArray<AutoActionLogEntry>;
   readonly error: string | null;
@@ -290,6 +291,16 @@ export function closePrOnGithub(key: string): Promise<ApiResult<ReviewDashboardS
   return requestJson<ReviewDashboardSnapshot>("/api/harbor/reviews/close", {
     method: "POST",
     body: { key },
+  });
+}
+
+export function markPrRead(
+  key: string,
+  signature: string | null,
+): Promise<ApiResult<ReviewDashboardSnapshot>> {
+  return requestJson<ReviewDashboardSnapshot>("/api/harbor/reviews/read", {
+    method: "POST",
+    body: { key, signature },
   });
 }
 

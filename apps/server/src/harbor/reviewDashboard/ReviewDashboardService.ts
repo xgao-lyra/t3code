@@ -50,7 +50,12 @@ import {
   readGithubViewerLogin,
   type GithubPrSnapshot,
 } from "./ReviewDashboardGithub.ts";
-import { runFollowUpVerification, runInitialCodeReview } from "./ReviewDashboardRunner.ts";
+import {
+  CLAUDE_REVIEW_EFFORT,
+  CLAUDE_REVIEW_MODEL,
+  runFollowUpVerification,
+  runInitialCodeReview,
+} from "./ReviewDashboardRunner.ts";
 import { pacificSyncSlot } from "./ReviewDashboardSchedule.ts";
 import {
   prReviewKey,
@@ -353,6 +358,7 @@ function buildRecordFromSnapshot(
     lastReviewedAt: existing?.lastReviewedAt ?? null,
     lastCheckedAt: nowIso,
     lastFollowUpSignature: existing?.lastFollowUpSignature ?? null,
+    lastReadSignature: existing?.lastReadSignature ?? null,
     lastActivityNote: existing?.lastActivityNote ?? null,
     autoActions: existing?.autoActions ? [...existing.autoActions] : [],
     error: existing?.error ?? null,
@@ -457,6 +463,10 @@ export class ReviewDashboardService extends Context.Service<
     }) => Effect.Effect<ReviewDashboardSnapshot, ReviewDashboardError>;
     readonly closePr: (input: {
       readonly key: string;
+    }) => Effect.Effect<ReviewDashboardSnapshot, ReviewDashboardError>;
+    readonly markRead: (input: {
+      readonly key: string;
+      readonly signature: string | null;
     }) => Effect.Effect<ReviewDashboardSnapshot, ReviewDashboardError>;
     readonly executeThreadAction: (input: {
       readonly key: string;
@@ -1789,6 +1799,25 @@ const make = Effect.gen(function* () {
     return toSnapshot(yield* Ref.get(stateRef));
   }, provideRuntime);
 
+  const markRead = Effect.fn("ReviewDashboardService.markRead")(function* (input: {
+    readonly key: string;
+    readonly signature: string | null;
+  }) {
+    const current = yield* Ref.get(stateRef);
+    if (!current.items.some((i) => i.key === input.key)) {
+      return yield* new ReviewDashboardError({
+        operation: "review.markRead",
+        status: 404,
+        detail: `Pull request '${input.key}' not found.`,
+      });
+    }
+    yield* updateRecord(input.key, (prev) => ({
+      ...prev,
+      lastReadSignature: input.signature,
+    }));
+    return toSnapshot(yield* Ref.get(stateRef));
+  });
+
   const executeThreadAction = Effect.fn("ReviewDashboardService.executeThreadAction")(
     function* (input: {
       readonly key: string;
@@ -1940,7 +1969,10 @@ const make = Effect.gen(function* () {
       const nowIso = DateTime.formatIso(now);
       const createdAt = record.lastReviewedAt ? DateTime.makeUnsafe(record.lastReviewedAt) : now;
       const createdAtIso = DateTime.formatIso(createdAt);
-      const model = record.claudeModel || DEFAULT_MODEL_BY_PROVIDER[driver] || DEFAULT_MODEL;
+      const savedModel =
+        record.claudeModel && !/haiku|fable/i.test(record.claudeModel) ? record.claudeModel : null;
+      const model =
+        savedModel || CLAUDE_REVIEW_MODEL || DEFAULT_MODEL_BY_PROVIDER[driver] || DEFAULT_MODEL;
       const providerThreadId = idAllocator.derive.providerThread({
         driver,
         providerInstanceId,
@@ -1956,7 +1988,11 @@ const make = Effect.gen(function* () {
         projectId: targetProject.id,
         title,
         providerInstanceId,
-        modelSelection: { instanceId: providerInstanceId, model },
+        modelSelection: {
+          instanceId: providerInstanceId,
+          model,
+          options: [{ id: "effort", value: CLAUDE_REVIEW_EFFORT }],
+        },
         runtimeMode: DEFAULT_RUNTIME_MODE,
         interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
         branch: null,
@@ -2111,6 +2147,7 @@ const make = Effect.gen(function* () {
     approvePr,
     mergePr,
     closePr,
+    markRead,
     executeThreadAction,
     resolveViewerThread,
     continueReviewSession,
