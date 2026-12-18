@@ -429,13 +429,6 @@ function TriageBadge({
       </Badge>
     );
   }
-  if (isWaitingOnAuthor(item)) {
-    return (
-      <Badge size="sm" variant="secondary">
-        <T>Waiting on author</T>
-      </Badge>
-    );
-  }
   if (item.triageRoute === "human_review") {
     return (
       <Badge size="sm" variant="warning">
@@ -735,7 +728,9 @@ function PrDetailPane({
       Boolean(
         item.lastActivityNote &&
         !item.lastActivityNote.startsWith("Reviewed head ") &&
-        !item.lastActivityNote.startsWith("Approved PR"),
+        !item.lastActivityNote.startsWith("Approved PR") &&
+        !item.lastActivityNote.startsWith("Auto-posted ") &&
+        !item.lastActivityNote.startsWith("Auto-approved "),
       ));
 
   const toggleCommentSelection = (id: string, checked: boolean) => {
