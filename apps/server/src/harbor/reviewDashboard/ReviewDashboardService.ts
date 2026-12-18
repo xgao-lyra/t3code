@@ -108,12 +108,23 @@ const initialRuntimeState: RuntimeState = {
 };
 
 function checksAreCleanForAutoApproval(checks: ReadonlyArray<CheckRunSummary>): boolean {
+  const settledNames = new Set(
+    checks
+      .filter((c) => {
+        const conclusion = (c.conclusion ?? "").toUpperCase();
+        return conclusion === "SUCCESS" || conclusion === "NEUTRAL" || conclusion === "SKIPPED";
+      })
+      .map((c) => c.name),
+  );
   let passed = 0;
   let failed = 0;
   let pending = 0;
   for (const check of checks) {
     const conclusion = (check.conclusion ?? "").toUpperCase();
     const status = check.status.toUpperCase();
+    if (conclusion === "CANCELLED" && settledNames.has(check.name)) {
+      continue;
+    }
     if (status !== "COMPLETED" && conclusion === "") {
       pending += 1;
     } else if (conclusion === "SUCCESS" || conclusion === "NEUTRAL") {
@@ -1170,6 +1181,66 @@ const make = Effect.gen(function* () {
     }
 
     const nextSig = computeFollowUpSignature(live);
+    const liveViewerStatus = deriveViewerReviewStatus(live, viewer);
+    const hasUnpostedBlocking = record.draftComments.some(
+      (c) => !c.postedAt && (c.severity === "critical" || c.severity === "medium"),
+    );
+    const readyForImmediateAutoApprove =
+      current.autoActEnabled &&
+      record.triageRoute === "ai_sufficient" &&
+      record.lastReviewedSha === live.headSha &&
+      !hasUnpostedBlocking &&
+      liveViewerStatus.state !== "APPROVED" &&
+      liveViewerStatus.unresolvedThreads.length === 0 &&
+      record.draftApproval?.eligible === true &&
+      record.draftApproval.ciVerified === true &&
+      !record.draftApproval.approvedAt &&
+      (record.draftApproval.summaryComment ?? "").trim().length > 0 &&
+      checksAreCleanForAutoApproval(live.checks);
+
+    if (readyForImmediateAutoApprove && record.draftApproval) {
+      const approvalSummary = record.draftApproval.summaryComment.trim();
+      const { nits } = selectAutoPostComments(record.draftComments, live, viewer);
+      const approved = yield* approveGithubPr({
+        repo: live.repo,
+        number: live.number,
+        headSha: live.headSha,
+        body: approvalSummary,
+        comments: nits,
+      }).pipe(Effect.option);
+      if (approved._tag === "Some") {
+        const nitIds = new Set(nits.map((c) => c.id));
+        const newAction: AutoActionLogEntry = {
+          id: `auto:approve:${live.headSha.slice(0, 8)}:${nowIso}`,
+          kind: "approve",
+          at: nowIso,
+          headSha: live.headSha,
+          summary:
+            nits.length > 0
+              ? `Auto-approved PR (+ ${nits.length} nit${nits.length === 1 ? "" : "s"})`
+              : "Auto-approved PR",
+          detail: approvalSummary,
+        };
+        yield* updateRecord(key, (prev) => ({
+          ...buildRecordFromSnapshot(live, prev, nowIso, viewer),
+          status: "approved",
+          viewerReviewState: "APPROVED",
+          viewerReviewedSha: live.headSha,
+          viewerReviewedAt: nowIso,
+          watchEnabled: false,
+          draftComments: prev.draftComments.map((c) =>
+            nitIds.has(c.id) ? { ...c, postedCommentId: "approved", postedAt: nowIso } : c,
+          ),
+          draftApproval: prev.draftApproval ? { ...prev.draftApproval, approvedAt: nowIso } : null,
+          lastCheckedAt: nowIso,
+          lastFollowUpSignature: nextSig,
+          lastActivityNote: `Auto-approved AI-sufficient PR at ${live.headSha.slice(0, 8)}.`,
+          autoActions: [...(prev.autoActions ?? []), newAction],
+        }));
+        return;
+      }
+    }
+
     if (nextSig === record.lastFollowUpSignature) {
       if (!prefetchedLive) {
         yield* updateRecord(key, (prev) => ({

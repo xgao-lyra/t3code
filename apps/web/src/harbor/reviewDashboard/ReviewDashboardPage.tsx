@@ -204,6 +204,14 @@ function ViewerStateBadge({ item }: { readonly item: PrReviewRecord }) {
 }
 
 function summarizeChecks(checks: ReadonlyArray<CheckRunSummary>) {
+  const settledNames = new Set(
+    checks
+      .filter((c) => {
+        const conclusion = (c.conclusion ?? "").toUpperCase();
+        return conclusion === "SUCCESS" || conclusion === "NEUTRAL" || conclusion === "SKIPPED";
+      })
+      .map((c) => c.name),
+  );
   let passed = 0;
   let failed = 0;
   let pending = 0;
@@ -211,6 +219,9 @@ function summarizeChecks(checks: ReadonlyArray<CheckRunSummary>) {
   for (const check of checks) {
     const conclusion = (check.conclusion ?? "").toUpperCase();
     const status = check.status.toUpperCase();
+    if (conclusion === "CANCELLED" && settledNames.has(check.name)) {
+      continue;
+    }
     if (status !== "COMPLETED" && conclusion === "") {
       pending += 1;
     } else if (conclusion === "SUCCESS" || conclusion === "NEUTRAL") {
@@ -221,7 +232,7 @@ function summarizeChecks(checks: ReadonlyArray<CheckRunSummary>) {
       failed += 1;
     }
   }
-  return { passed, failed, pending, skipped, total: checks.length };
+  return { passed, failed, pending, skipped, total: passed + failed + pending + skipped };
 }
 
 function mergeReadinessFor(item: PrReviewRecord) {

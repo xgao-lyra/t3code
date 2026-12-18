@@ -206,7 +206,7 @@ query($owner: String!, $name: String!, $number: Int!) {
         nodes {
           commit {
             statusCheckRollup {
-              contexts(first: 50) {
+              contexts(last: 100) {
                 nodes {
                   __typename
                   ... on CheckRun {
@@ -383,7 +383,7 @@ export const fetchPrSnapshot = Effect.fn("ReviewDashboardGithub.fetchPrSnapshot"
     .map((reviewer) => reviewer.login);
 
   const rawContexts = pr.commits?.nodes?.[0]?.commit?.statusCheckRollup?.contexts?.nodes ?? [];
-  const checks: Array<CheckRunSummary> = rawContexts.map((ctx) =>
+  const allChecks: Array<CheckRunSummary> = rawContexts.map((ctx) =>
     ctx.__typename === "CheckRun"
       ? {
           name: ctx.name ?? "check",
@@ -398,6 +398,19 @@ export const fetchPrSnapshot = Effect.fn("ReviewDashboardGithub.fetchPrSnapshot"
           detailsUrl: ctx.targetUrl ?? null,
         },
   );
+  // Drop CANCELLED runs that were superseded by a passing/neutral/skipped rerun of the same check.
+  const settledCheckNames = new Set(
+    allChecks
+      .filter((c) => {
+        const conclusion = (c.conclusion ?? "").toUpperCase();
+        return conclusion === "SUCCESS" || conclusion === "NEUTRAL" || conclusion === "SKIPPED";
+      })
+      .map((c) => c.name),
+  );
+  const checks = allChecks.filter((c) => {
+    const conclusion = (c.conclusion ?? "").toUpperCase();
+    return !(conclusion === "CANCELLED" && settledCheckNames.has(c.name));
+  });
 
   const reviews: Array<GithubReviewEntry> = (pr.reviews?.nodes ?? []).map((r) => ({
     author: r.author?.login ?? "unknown",
