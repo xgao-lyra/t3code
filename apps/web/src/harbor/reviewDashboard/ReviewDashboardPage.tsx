@@ -11,6 +11,7 @@ import {
   CopyIcon,
   EyeIcon,
   EyeOffIcon,
+  HistoryIcon,
   ExternalLinkIcon,
   MailIcon,
   MailOpenIcon,
@@ -61,6 +62,7 @@ import {
   continuePrReviewSession,
   executePrThreadAction,
   fetchReviewDashboard,
+  fetchReviewActivity,
   markPrRead,
   mergePrOnGithub,
   postPrDraftComments,
@@ -72,9 +74,25 @@ import {
   type CheckRunSummary,
   type PrReviewRecord,
   type ReviewDashboardSnapshot,
+  type ReviewActivityEntry,
 } from "./api";
 
 type DashboardFilter = "review" | "waiting" | "approved" | "mine";
+
+function ReviewButton({
+  tooltip,
+  ...props
+}: React.ComponentProps<typeof Button> & { readonly tooltip: React.ReactNode }) {
+  const button = <Button {...props} />;
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={props.disabled ? <span className="inline-flex">{button}</span> : button}
+      />
+      <TooltipPopup>{tooltip}</TooltipPopup>
+    </Tooltip>
+  );
+}
 
 function RenderedMarkdown({
   text,
@@ -108,6 +126,7 @@ function EditableMarkdownDraft({
   readonly rows?: number;
   readonly onChange: (next: string) => void;
 }) {
+  const gt = useGT();
   const [editing, setEditing] = useState(false);
 
   return (
@@ -118,9 +137,18 @@ function EditableMarkdownDraft({
         ) : (
           <span />
         )}
-        <Button size="xs" variant="ghost" onClick={() => setEditing((prev) => !prev)}>
+        <ReviewButton
+          tooltip={
+            editing
+              ? gt`Preview your edits without posting them.`
+              : gt`Edit the draft before posting it to GitHub.`
+          }
+          size="xs"
+          variant="ghost"
+          onClick={() => setEditing((prev) => !prev)}
+        >
           {editing ? <T>Done</T> : <T>Edit</T>}
-        </Button>
+        </ReviewButton>
       </div>
       {editing ? (
         <Textarea
@@ -613,8 +641,142 @@ function PrQueueRow({
   );
 }
 
+function ReviewActivity({ item }: { readonly item: PrReviewRecord }) {
+  const gt = useGT();
+  const [expanded, setExpanded] = useState(false);
+  const [history, setHistory] = useState<ReadonlyArray<ReviewActivityEntry>>([]);
+  const count = item.activityCount ?? item.activity?.length ?? 0;
+  const needsHistory = expanded && count > (item.activity?.length ?? 0) && history.length < count;
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- load the full history only while expanded and when a refresh adds events
+  useEffect(() => {
+    if (!needsHistory) return;
+    let active = true;
+    void fetchReviewActivity(item.key).then((result) => {
+      if (!active) return;
+      if (result.ok) setHistory(result.data);
+      else {
+        setExpanded(false);
+        toastManager.add({ type: "error", title: result.error });
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [item.key, needsHistory]);
+
+  const recent = item.activity ?? [];
+  const events = [
+    ...(item.autoActions ?? []).toReversed(),
+    ...(expanded && history.length >= count ? history : recent),
+  ].sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+  if (!events.length) return null;
+  const total = count + (item.autoActions?.length ?? 0);
+  return (
+    <section className="rounded-lg border border-border bg-card px-3.5 py-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="flex items-center gap-2 text-sm font-semibold">
+          <HistoryIcon className="size-4 text-muted-foreground" />
+          {gt`Activity`}
+          <span className="text-xs font-normal text-muted-foreground">{total}</span>
+        </h3>
+        {total > 4 ? (
+          <ReviewButton
+            size="xs"
+            variant="ghost"
+            aria-expanded={expanded}
+            tooltip={
+              expanded
+                ? gt`Show only the latest four events.`
+                : gt`Show all recorded activity for this PR.`
+            }
+            onClick={() => setExpanded(!expanded)}
+          >
+            {needsHistory ? <Spinner /> : null}
+            {expanded ? gt`Show less` : gt`Show all`}
+          </ReviewButton>
+        ) : null}
+      </div>
+      <ol className="mt-1 divide-y divide-border/70">
+        {(expanded ? events : events.slice(0, 4)).map((entry) => {
+          const url = "url" in entry ? entry.url : undefined;
+          const time = new Date(entry.at);
+          return (
+            <li key={entry.id} className="flex flex-col gap-1.5 py-2 last:pb-0.5">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                <Badge
+                  size="sm"
+                  variant={
+                    entry.kind === "error"
+                      ? "error"
+                      : entry.kind === "approve" || entry.kind === "resolve"
+                        ? "success"
+                        : entry.kind === "github" || entry.kind === "manual"
+                          ? "outline"
+                          : "info"
+                  }
+                >
+                  {entry.kind === "github" ? (
+                    "GitHub"
+                  ) : entry.kind === "manual" ? (
+                    gt`You`
+                  ) : entry.kind === "review" ? (
+                    gt`Review`
+                  ) : entry.kind === "follow_up" ? (
+                    gt`Follow-up`
+                  ) : entry.kind === "error" ? (
+                    <T>Error</T>
+                  ) : (
+                    <T>Auto-act</T>
+                  )}
+                </Badge>
+                <span className="min-w-0 flex-1 basis-36 text-xs font-medium wrap-anywhere">
+                  {entry.summary}
+                </span>
+                <span className="flex items-center gap-1.5 text-2xs text-muted-foreground">
+                  {entry.headSha ? <code>{entry.headSha.slice(0, 8)}</code> : null}
+                  <Tooltip>
+                    <TooltipTrigger render={<time dateTime={entry.at} />}>
+                      {formatRelativeAge(entry.at)}
+                    </TooltipTrigger>
+                    <TooltipPopup>{time.toLocaleString()}</TooltipPopup>
+                  </Tooltip>
+                  {url && url.startsWith("https://github.com/") ? (
+                    <ReviewButton
+                      tooltip={gt`Open this update on GitHub.`}
+                      aria-label={gt`Open this update on GitHub.`}
+                      size="icon-micro"
+                      variant="ghost"
+                      render={<a href={url} target="_blank" rel="noreferrer noopener" />}
+                    >
+                      <ExternalLinkIcon />
+                    </ReviewButton>
+                  ) : null}
+                </span>
+              </div>
+              {entry.detail ? (
+                entry.kind === "github" || entry.kind === "error" ? (
+                  <p className="text-xs wrap-anywhere whitespace-pre-wrap text-muted-foreground">
+                    {entry.detail}
+                  </p>
+                ) : (
+                  <RenderedMarkdown
+                    text={entry.detail}
+                    className="text-xs wrap-anywhere text-foreground/85"
+                  />
+                )
+              ) : null}
+            </li>
+          );
+        })}
+      </ol>
+    </section>
+  );
+}
+
 function PrDetailPane({
   item,
+  autoActEnabled,
   isRunning,
   isQueued,
   isStarredAuthor,
@@ -636,6 +798,7 @@ function PrDetailPane({
   onResolveViewerThread,
 }: {
   readonly item: PrReviewRecord;
+  readonly autoActEnabled: boolean;
   readonly isRunning: boolean;
   readonly isQueued: boolean;
   readonly isStarredAuthor: boolean;
@@ -692,6 +855,16 @@ function PrDetailPane({
     );
   };
 
+  const reviewEffect = isApprovedByViewer(item)
+    ? gt`You already approved this PR. Harbor won’t post feedback or approve it again.`
+    : item.authoredByViewer
+      ? gt`This review won’t post anything to GitHub.`
+      : item.autoReviewSkipped
+        ? gt`This PR is unwatched. Review results stay in Harbor.`
+        : autoActEnabled
+          ? gt`Auto-act may post feedback or approve an eligible PR on your behalf.`
+          : gt`Auto-act is off. Review results stay in Harbor.`;
+
   const unpostedComments = item.draftComments.filter((c) => !c.postedAt);
   const selectedCommentIds = unpostedComments
     .map((c) => c.id)
@@ -727,6 +900,7 @@ function PrDetailPane({
       resolvedThreadsNotInActions.length > 0 ||
       hasNewCommitsSinceViewer ||
       Boolean(
+        !item.activity?.length &&
         item.lastActivityNote &&
         !item.lastActivityNote.startsWith("Reviewed head ") &&
         !item.lastActivityNote.startsWith("Approved PR") &&
@@ -746,10 +920,15 @@ function PrDetailPane({
         <div className="min-w-0 flex-[1_1_28rem]">
           <div className="mb-1 flex items-center gap-2">
             <div className="@3xl/reviews:hidden">
-              <Button size="xs" variant="ghost" onClick={onBackMobile}>
+              <ReviewButton
+                tooltip={gt`Return to the list of PRs.`}
+                size="xs"
+                variant="ghost"
+                onClick={onBackMobile}
+              >
                 <ArrowLeftIcon />
                 <T>Queue</T>
-              </Button>
+              </ReviewButton>
             </div>
             <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs font-medium text-muted-foreground">
               <span className="truncate">
@@ -890,43 +1069,54 @@ function PrDetailPane({
             </Tooltip>
           ) : null}
           {originThread ? (
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <Button
-                    size="xs"
-                    variant="outline"
-                    disabled={busyAction !== null}
-                    onClick={onOpenChat}
-                  />
-                }
-              >
-                <MessageSquareIcon />
-                <T>Open PR thread</T>
-              </TooltipTrigger>
-              <TooltipPopup>{originThread.title}</TooltipPopup>
-            </Tooltip>
+            <ReviewButton
+              tooltip={
+                <>
+                  {gt`Open the Harbor chat linked to this PR.`}
+                  <p>{originThread.title}</p>
+                </>
+              }
+              size="xs"
+              variant="outline"
+              disabled={busyAction !== null}
+              onClick={onOpenChat}
+            >
+              <MessageSquareIcon />
+              <T>Open PR thread</T>
+            </ReviewButton>
           ) : (
-            <Button size="xs" variant="outline" disabled={busyAction !== null} onClick={onOpenChat}>
+            <ReviewButton
+              tooltip={
+                item.harborThreadId || item.claudeSessionId
+                  ? gt`Open the existing review chat without running another review.`
+                  : gt`Start a new chat with the PR link.`
+              }
+              size="xs"
+              variant="outline"
+              disabled={busyAction !== null}
+              onClick={onOpenChat}
+            >
               <MessageSquareIcon />
               {item.harborThreadId || item.claudeSessionId ? (
                 <T>Continue review</T>
               ) : (
                 <T>New chat</T>
               )}
-            </Button>
+            </ReviewButton>
           )}
-          <Button
+          <ReviewButton
+            tooltip={gt`Open this PR on GitHub in a new tab.`}
             size="xs"
             variant="outline"
             render={<a href={item.url} target="_blank" rel="noreferrer noopener" />}
           >
             <ExternalLinkIcon />
             <T>GitHub</T>
-          </Button>
+          </ReviewButton>
           {item.authoredByViewer && item.prState === "OPEN" ? (
             <>
-              <Button
+              <ReviewButton
+                tooltip={gt`Merge this PR on GitHub using the repository’s merge settings.`}
                 size="xs"
                 variant={myMergeReadiness?.ready ? "default" : "outline"}
                 disabled={busyAction !== null || item.isDraft === true}
@@ -934,8 +1124,13 @@ function PrDetailPane({
               >
                 <PullRequestGlyph.merged />
                 <T>Merge</T>
-              </Button>
-              <Button
+              </ReviewButton>
+              <ReviewButton
+                tooltip={
+                  confirmingClose
+                    ? gt`Close this PR on GitHub without merging.`
+                    : gt`Ask for confirmation before closing this PR without merging.`
+                }
                 size="xs"
                 variant={confirmingClose ? "destructive" : "outline"}
                 disabled={busyAction !== null}
@@ -943,11 +1138,12 @@ function PrDetailPane({
               >
                 <PullRequestGlyph.closed />
                 {confirmingClose ? <T>Confirm close</T> : <T>Close</T>}
-              </Button>
+              </ReviewButton>
             </>
           ) : null}
           {!item.authoredByViewer && !isApprovedByViewer(item) && item.prState === "OPEN" ? (
-            <Button
+            <ReviewButton
+              tooltip={gt`Approve this PR on GitHub now. This does not post draft comments.`}
               size="xs"
               variant={item.draftApproval?.eligible ? "default" : "outline"}
               disabled={busyAction !== null}
@@ -957,35 +1153,28 @@ function PrDetailPane({
             >
               <CheckCircle2Icon />
               <T>Approve</T>
-            </Button>
+            </ReviewButton>
           ) : null}
           {!item.authoredByViewer && !isApprovedByViewer(item) && item.prState === "OPEN" ? (
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <Button
-                    size="xs"
-                    variant="outline"
-                    disabled={busyAction !== null}
-                    onClick={onToggleWatch}
-                  />
-                }
-              >
-                {item.autoReviewSkipped ? <EyeOffIcon /> : <EyeIcon />}
-                {item.autoReviewSkipped ? <T>Unwatched</T> : <T>Watching</T>}
-              </TooltipTrigger>
-              <TooltipPopup>
-                {item.autoReviewSkipped ? (
-                  <T>Watch this PR for AI review and reply checks</T>
-                ) : (
-                  <T>Unwatch to stop AI review and reply checks on this PR</T>
-                )}
-              </TooltipPopup>
-            </Tooltip>
+            <ReviewButton
+              size="xs"
+              variant="outline"
+              disabled={busyAction !== null}
+              onClick={onToggleWatch}
+              tooltip={
+                item.autoReviewSkipped
+                  ? gt`Include this PR in automatic reviews and follow-ups when Watch is on.`
+                  : gt`Stop automatic reviews and follow-ups for this PR. Cancel any review in progress.`
+              }
+            >
+              {item.autoReviewSkipped ? <EyeOffIcon /> : <EyeIcon />}
+              {item.autoReviewSkipped ? <T>Unwatched</T> : <T>Watching</T>}
+            </ReviewButton>
           ) : null}
           {item.prState === "OPEN" ? (
             isRunning || isQueued ? (
-              <Button
+              <ReviewButton
+                tooltip={gt`Cancel this review and stop watching this PR.`}
                 size="xs"
                 variant="destructive"
                 disabled={busyAction !== null}
@@ -993,9 +1182,19 @@ function PrDetailPane({
               >
                 <SquareIcon />
                 <T>Stop review</T>
-              </Button>
+              </ReviewButton>
             ) : (
-              <Button
+              <ReviewButton
+                tooltip={
+                  <>
+                    <p>
+                      {item.lastReviewedSha
+                        ? gt`Review the entire PR again, resuming the previous chat when possible. Replace the report, draft comments and classification.`
+                        : gt`Review the entire PR, check existing comments and CI, and decide whether it needs your review.`}
+                    </p>
+                    <p className="mt-1 font-medium">{reviewEffect}</p>
+                  </>
+                }
                 size="xs"
                 variant="default"
                 disabled={busyAction !== null}
@@ -1003,7 +1202,7 @@ function PrDetailPane({
               >
                 <PlayIcon />
                 {item.lastReviewedSha ? <T>Re-run review</T> : <T>Code Review</T>}
-              </Button>
+              </ReviewButton>
             )
           ) : null}
         </div>
@@ -1011,70 +1210,49 @@ function PrDetailPane({
 
       <ScrollArea className="h-auto min-h-0 flex-1">
         <div className="mx-auto flex max-w-4xl flex-col gap-4 p-4">
-          {(item.autoActions?.length ?? 0) > 0 ? (
-            <section className="flex flex-col gap-2.5 rounded-lg border border-info/35 bg-info/5 p-3.5">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <BotIcon className="size-4 text-info-foreground" />
-                  <h3 className="text-sm font-semibold text-foreground">
-                    <T>AI actions taken</T>
-                  </h3>
-                </div>
-                <span className="text-xs text-muted-foreground">
-                  <T>
-                    <Var>{item.autoActions?.length ?? 0}</Var> automated
-                  </T>
-                </span>
+          {item.triageRoute !== "pending" ? (
+            <div
+              className={cn(
+                "rounded-lg border p-3.5",
+                item.triageRoute === "human_review"
+                  ? "border-warning/40 bg-warning/8"
+                  : "border-success/40 bg-success/8",
+              )}
+            >
+              <div className="mb-1 flex flex-wrap items-center gap-2 text-sm font-semibold">
+                {item.triageRoute === "human_review" ? (
+                  <>
+                    <AlertTriangleIcon className="size-4 text-warning-foreground" />
+                    <span>
+                      <T>Needs your human review</T>
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <ShieldCheckIcon className="size-4 text-success-foreground" />
+                    <span>
+                      <T>AI review sufficient</T>
+                    </span>
+                  </>
+                )}
+                {hasNewCommitsSinceReview && item.lastReviewedSha ? (
+                  <Badge size="sm" variant="secondary">
+                    <T>
+                      From commit <Var>{item.lastReviewedSha.slice(0, 8)}</Var>
+                    </T>
+                  </Badge>
+                ) : null}
               </div>
-              <div className="flex flex-col gap-2">
-                {[...(item.autoActions ?? [])].reverse().map((entry) => (
-                  <div
-                    key={entry.id}
-                    className="flex flex-col gap-1.5 rounded-md border border-border/70 bg-background/80 p-2.5"
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <Badge
-                          size="sm"
-                          variant={
-                            entry.kind === "approve" || entry.kind === "resolve"
-                              ? "success"
-                              : entry.kind === "unresolve"
-                                ? "warning"
-                                : "info"
-                          }
-                        >
-                          {entry.kind === "approve" ? (
-                            <T>Auto-approved</T>
-                          ) : entry.kind === "post_comments" ? (
-                            <T>Auto-posted</T>
-                          ) : entry.kind === "status_note" ? (
-                            <T>Auto-noted</T>
-                          ) : entry.kind === "resolve" ? (
-                            <T>Auto-resolved</T>
-                          ) : entry.kind === "unresolve" ? (
-                            <T>Auto-unresolved</T>
-                          ) : (
-                            <T>Auto-replied</T>
-                          )}
-                        </Badge>
-                        <span className="text-xs font-medium text-foreground">{entry.summary}</span>
-                      </div>
-                      <span className="text-2xs text-muted-foreground">
-                        {entry.headSha.slice(0, 8)} · {formatRelativeAge(entry.at)}
-                      </span>
-                    </div>
-                    {entry.detail ? (
-                      <RenderedMarkdown
-                        text={entry.detail}
-                        className="text-xs text-foreground/90"
-                      />
-                    ) : null}
-                  </div>
-                ))}
-              </div>
-            </section>
+              <div className="mt-1.5 text-xs font-medium text-muted-foreground">{gt`Why this classification?`}</div>
+              {item.triageReason.trim() ? (
+                <RenderedMarkdown text={item.triageReason} className="text-foreground/90" />
+              ) : (
+                <p className="text-sm">{gt`No reason was saved for this classification.`}</p>
+              )}
+            </div>
           ) : null}
+
+          <ReviewActivity item={item} />
 
           {showSinceLastReview ? (
             <section className="flex flex-col gap-3 rounded-lg border border-primary/35 bg-card p-3.5">
@@ -1098,7 +1276,7 @@ function PrDetailPane({
                 ) : null}
               </div>
 
-              {item.lastActivityNote ? (
+              {!item.activity?.length && item.lastActivityNote ? (
                 <RenderedMarkdown text={item.lastActivityNote} className="text-foreground" />
               ) : hasNewCommitsSinceViewer ? (
                 <p className="text-sm text-muted-foreground">
@@ -1159,7 +1337,8 @@ function PrDetailPane({
                           </div>
                           <div className="flex items-center gap-1.5">
                             {threadUrl ? (
-                              <Button
+                              <ReviewButton
+                                tooltip={gt`Open this discussion on GitHub in a new tab.`}
                                 size="xs"
                                 variant="outline"
                                 render={
@@ -1168,14 +1347,26 @@ function PrDetailPane({
                               >
                                 <ExternalLinkIcon />
                                 <T>Open</T>
-                              </Button>
+                              </ReviewButton>
                             ) : null}
                             {executed ? (
                               <Badge size="sm" variant="success">
                                 <T>Applied</T>
                               </Badge>
                             ) : (
-                              <Button
+                              <ReviewButton
+                                tooltip={
+                                  <>
+                                    {action.proposedAction === "reply" || replyText.trim() ? (
+                                      <p>{gt`Post your reply to this discussion on GitHub.`}</p>
+                                    ) : null}
+                                    {action.proposedAction === "resolve"
+                                      ? gt`Mark this discussion as resolved on GitHub.`
+                                      : action.proposedAction === "unresolve"
+                                        ? gt`Reopen this discussion on GitHub.`
+                                        : null}
+                                  </>
+                                }
                                 size="xs"
                                 variant="default"
                                 disabled={busyAction !== null}
@@ -1184,7 +1375,7 @@ function PrDetailPane({
                                 <T>
                                   Apply <Var>{action.proposedAction}</Var>
                                 </T>
-                              </Button>
+                              </ReviewButton>
                             )}
                           </div>
                         </div>
@@ -1261,7 +1452,8 @@ function PrDetailPane({
                           </Badge>
                         </div>
                         {thread.url ? (
-                          <Button
+                          <ReviewButton
+                            tooltip={gt`Open this discussion on GitHub in a new tab.`}
                             size="xs"
                             variant="outline"
                             render={
@@ -1270,7 +1462,7 @@ function PrDetailPane({
                           >
                             <ExternalLinkIcon />
                             <T>Open</T>
-                          </Button>
+                          </ReviewButton>
                         ) : null}
                       </div>
                       <div className="flex flex-col gap-1 rounded border-l-2 border-muted-foreground/40 bg-muted/35 px-2.5 py-1.5 text-xs text-muted-foreground">
@@ -1355,7 +1547,8 @@ function PrDetailPane({
                       </div>
                       <div className="flex items-center gap-1.5">
                         {thread.url ? (
-                          <Button
+                          <ReviewButton
+                            tooltip={gt`Open this discussion on GitHub in a new tab.`}
                             size="xs"
                             variant="outline"
                             render={
@@ -1364,9 +1557,10 @@ function PrDetailPane({
                           >
                             <ExternalLinkIcon />
                             <T>Open</T>
-                          </Button>
+                          </ReviewButton>
                         ) : null}
-                        <Button
+                        <ReviewButton
+                          tooltip={gt`Mark this discussion as resolved on GitHub.`}
                           size="xs"
                           variant="default"
                           disabled={busyAction !== null}
@@ -1374,7 +1568,7 @@ function PrDetailPane({
                         >
                           <CheckCircle2Icon />
                           <T>Resolve</T>
-                        </Button>
+                        </ReviewButton>
                       </div>
                     </div>
                     <div className="flex flex-col gap-1">
@@ -1409,43 +1603,6 @@ function PrDetailPane({
             </div>
           ) : null}
 
-          {item.triageRoute !== "pending" ? (
-            <div
-              className={cn(
-                "rounded-lg border p-3.5",
-                item.triageRoute === "human_review"
-                  ? "border-warning/40 bg-warning/8"
-                  : "border-success/40 bg-success/8",
-              )}
-            >
-              <div className="mb-1 flex flex-wrap items-center gap-2 text-sm font-semibold">
-                {item.triageRoute === "human_review" ? (
-                  <>
-                    <AlertTriangleIcon className="size-4 text-warning-foreground" />
-                    <span>
-                      <T>Needs your human review</T>
-                    </span>
-                  </>
-                ) : (
-                  <>
-                    <ShieldCheckIcon className="size-4 text-success-foreground" />
-                    <span>
-                      <T>AI review sufficient</T>
-                    </span>
-                  </>
-                )}
-                {hasNewCommitsSinceReview && item.lastReviewedSha ? (
-                  <Badge size="sm" variant="secondary">
-                    <T>
-                      From commit <Var>{item.lastReviewedSha.slice(0, 8)}</Var>
-                    </T>
-                  </Badge>
-                ) : null}
-              </div>
-              <RenderedMarkdown text={item.triageReason} className="text-foreground/90" />
-            </div>
-          ) : null}
-
           {item.draftComments.length > 0 ? (
             <section className="flex flex-col gap-2.5 rounded-lg border border-border bg-card p-3.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1465,7 +1622,12 @@ function PrDetailPane({
                 </div>
                 <div className="flex items-center gap-1.5">
                   {hasNewCommitsSinceReview ? (
-                    <Button
+                    <ReviewButton
+                      tooltip={
+                        showStaleDrafts
+                          ? gt`Hide draft comments from an older commit.`
+                          : gt`Show draft comments from an older commit.`
+                      }
                       size="xs"
                       variant="outline"
                       onClick={() => setShowStaleDrafts((prev) => !prev)}
@@ -1477,10 +1639,11 @@ function PrDetailPane({
                           Show <Var>{item.draftComments.length}</Var> drafts
                         </T>
                       )}
-                    </Button>
+                    </ReviewButton>
                   ) : null}
                   {unpostedComments.length > 0 && (!hasNewCommitsSinceReview || showStaleDrafts) ? (
-                    <Button
+                    <ReviewButton
+                      tooltip={gt`Post the selected inline comments to GitHub without approving the PR.`}
                       size="xs"
                       variant="default"
                       disabled={busyAction !== null || selectedCommentIds.length === 0}
@@ -1490,7 +1653,7 @@ function PrDetailPane({
                       <T>
                         Post <Var>{selectedCommentIds.length}</Var> to GitHub
                       </T>
-                    </Button>
+                    </ReviewButton>
                   ) : null}
                 </div>
               </div>
@@ -1509,12 +1672,20 @@ function PrDetailPane({
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <div className="flex items-center gap-2">
                             {!isPosted ? (
-                              <Checkbox
-                                checked={isChecked}
-                                onCheckedChange={(checked) =>
-                                  toggleCommentSelection(comment.id, Boolean(checked))
-                                }
-                              />
+                              <Tooltip>
+                                <TooltipTrigger
+                                  render={
+                                    <Checkbox
+                                      aria-label={gt`Include this comment when posting to GitHub.`}
+                                      checked={isChecked}
+                                      onCheckedChange={(checked) =>
+                                        toggleCommentSelection(comment.id, Boolean(checked))
+                                      }
+                                    />
+                                  }
+                                />
+                                <TooltipPopup>{gt`Include this comment when posting to GitHub.`}</TooltipPopup>
+                              </Tooltip>
                             ) : null}
                             <Badge
                               size="sm"
@@ -1581,7 +1752,8 @@ function PrDetailPane({
                   </Badge>
                 </div>
                 {!item.draftApproval.approvedAt ? (
-                  <Button
+                  <ReviewButton
+                    tooltip={gt`Approve this PR on GitHub now. This does not post draft comments.`}
                     size="xs"
                     variant={item.draftApproval.eligible ? "default" : "outline"}
                     disabled={busyAction !== null || approvalBody.trim().length === 0}
@@ -1589,7 +1761,7 @@ function PrDetailPane({
                   >
                     <CheckCircle2Icon />
                     <T>Approve on GitHub</T>
-                  </Button>
+                  </ReviewButton>
                 ) : null}
               </div>
               <RenderedMarkdown
@@ -1793,6 +1965,7 @@ function EmptyReviewCanvas({
   readonly onClearAuthor: () => void;
   readonly onRefresh: () => void;
 }) {
+  const gt = useGT();
   const isInitialEmpty = totalDashboardItems === 0;
   const isFilteredByAuthor = authorFilter !== "all" && filter !== "mine";
 
@@ -1837,33 +2010,59 @@ function EmptyReviewCanvas({
 
         <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
           {isInitialEmpty ? (
-            <Button size="sm" variant="default" disabled={syncing} onClick={onRefresh}>
+            <ReviewButton
+              tooltip={gt`Sync PRs, comments, approvals and checks from GitHub. With Watch on, this can start reviews and follow-ups.`}
+              size="sm"
+              variant="default"
+              disabled={syncing}
+              onClick={onRefresh}
+            >
               {syncing ? <Spinner /> : <RefreshCwIcon />}
               <T>Refresh from GitHub</T>
-            </Button>
+            </ReviewButton>
           ) : null}
           {isFilteredByAuthor ? (
-            <Button size="xs" variant="outline" onClick={onClearAuthor}>
+            <ReviewButton
+              tooltip={gt`Clear the author filter.`}
+              size="xs"
+              variant="outline"
+              onClick={onClearAuthor}
+            >
               <T>Show all authors</T>
-            </Button>
+            </ReviewButton>
           ) : null}
           {filter !== "mine" && myReadyCount > 0 ? (
-            <Button size="xs" variant="default" onClick={() => onSelectFilter("mine")}>
+            <ReviewButton
+              tooltip={gt`Show your open PRs and their merge status.`}
+              size="xs"
+              variant="default"
+              onClick={() => onSelectFilter("mine")}
+            >
               <PullRequestGlyph.merged />
               <T>
                 <Var>{myReadyCount}</Var> of your PRs ready to merge
               </T>
-            </Button>
+            </ReviewButton>
           ) : null}
           {filter !== "waiting" && waitingCount > 0 ? (
-            <Button size="xs" variant="outline" onClick={() => onSelectFilter("waiting")}>
+            <ReviewButton
+              tooltip={gt`Show PRs waiting for the author to reply or make changes.`}
+              size="xs"
+              variant="outline"
+              onClick={() => onSelectFilter("waiting")}
+            >
               <T>
                 <Var>{waitingCount}</Var> waiting on author
               </T>
-            </Button>
+            </ReviewButton>
           ) : null}
           {filter !== "approved" && approvedCount > 0 ? (
-            <Button size="xs" variant="outline" onClick={() => onSelectFilter("approved")}>
+            <ReviewButton
+              tooltip={gt`Show PRs approved by you or by Harbor on your behalf.`}
+              size="xs"
+              variant="outline"
+              onClick={() => onSelectFilter("approved")}
+            >
               <CheckCircle2Icon />
               {autoApprovedCount > 0 ? (
                 <T>
@@ -1874,14 +2073,19 @@ function EmptyReviewCanvas({
                   <Var>{approvedCount}</Var> approved
                 </T>
               )}
-            </Button>
+            </ReviewButton>
           ) : null}
           {filter !== "mine" && myReadyCount === 0 && myCount > 0 ? (
-            <Button size="xs" variant="outline" onClick={() => onSelectFilter("mine")}>
+            <ReviewButton
+              tooltip={gt`Show your open PRs and their merge status.`}
+              size="xs"
+              variant="outline"
+              onClick={() => onSelectFilter("mine")}
+            >
               <T>
                 <Var>{myCount}</Var> my PRs
               </T>
-            </Button>
+            </ReviewButton>
           ) : null}
         </div>
 
@@ -2167,7 +2371,8 @@ export function ReviewDashboardPage() {
 
         <div className="flex flex-wrap items-center gap-2.5 pl-4">
           {totalInFlight > 0 ? (
-            <Button
+            <ReviewButton
+              tooltip={gt`Stop all active and queued reviews and turn off Watch.`}
               size="xs"
               variant="destructive"
               disabled={busyAction !== null}
@@ -2181,7 +2386,7 @@ export function ReviewDashboardPage() {
             >
               <SquareIcon />
               <T>Stop all</T>
-            </Button>
+            </ReviewButton>
           ) : null}
           <Tooltip>
             <TooltipTrigger
@@ -2200,12 +2405,7 @@ export function ReviewDashboardPage() {
                 </label>
               }
             />
-            <TooltipPopup>
-              <T>
-                Automatically review new PRs and check author replies (max{" "}
-                <Var>{snapshot?.maxConcurrency ?? 2}</Var> at a time)
-              </T>
-            </TooltipPopup>
+            <TooltipPopup>{gt`Automatically review new PRs and check for new commits, replies and CI results. Turning Watch off cancels queued reviews but lets active reviews finish.`}</TooltipPopup>
           </Tooltip>
           <Tooltip>
             <TooltipTrigger
@@ -2224,15 +2424,10 @@ export function ReviewDashboardPage() {
                 </label>
               }
             />
-            <TooltipPopup>
-              <T>
-                Auto-post review comments and status notes on all reviewed PRs, resolve addressed
-                threads, and auto-approve AI-sufficient PRs. Human-review PRs always wait for your
-                approval.
-              </T>
-            </TooltipPopup>
+            <TooltipPopup>{gt`Let Harbor post comments and status updates, reply to threads, and resolve or reopen them. Only AI-sufficient PRs with passing checks and no blockers can be approved automatically.`}</TooltipPopup>
           </Tooltip>
-          <Button
+          <ReviewButton
+            tooltip={gt`Sync PRs, comments, approvals and checks from GitHub. With Watch on, this can start reviews and follow-ups.`}
             size="xs"
             variant="default"
             disabled={busyAction !== null || snapshot?.syncing === true}
@@ -2242,13 +2437,14 @@ export function ReviewDashboardPage() {
           >
             {snapshot?.syncing || busyAction === "sync" ? <Spinner /> : <RefreshCwIcon />}
             <T>Refresh</T>
-          </Button>
+          </ReviewButton>
         </div>
       </header>
 
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/70 px-4 py-2">
         <div className="flex flex-wrap items-center gap-1.5">
-          <Button
+          <ReviewButton
+            tooltip={gt`Show PRs that need your attention.`}
             size="xs"
             variant={filter === "review" ? "default" : "ghost"}
             onClick={() => setFilter("review")}
@@ -2256,8 +2452,9 @@ export function ReviewDashboardPage() {
             <T>
               To review (<Var>{actionableOpenItems.length}</Var>)
             </T>
-          </Button>
-          <Button
+          </ReviewButton>
+          <ReviewButton
+            tooltip={gt`Show PRs waiting for the author to reply or make changes.`}
             size="xs"
             variant={filter === "waiting" ? "default" : "ghost"}
             onClick={() => setFilter("waiting")}
@@ -2265,8 +2462,9 @@ export function ReviewDashboardPage() {
             <T>
               Waiting (<Var>{waitingCount}</Var>)
             </T>
-          </Button>
-          <Button
+          </ReviewButton>
+          <ReviewButton
+            tooltip={gt`Show PRs approved by you or by Harbor on your behalf.`}
             size="xs"
             variant={filter === "approved" ? "default" : "ghost"}
             onClick={() => setFilter("approved")}
@@ -2274,8 +2472,9 @@ export function ReviewDashboardPage() {
             <T>
               Approved (<Var>{approvedCount}</Var>)
             </T>
-          </Button>
-          <Button
+          </ReviewButton>
+          <ReviewButton
+            tooltip={gt`Show your open PRs and their merge status.`}
             size="xs"
             variant={filter === "mine" ? "default" : "ghost"}
             onClick={() => setFilter("mine")}
@@ -2283,22 +2482,25 @@ export function ReviewDashboardPage() {
             <T>
               My PRs (<Var>{myCount}</Var>)
             </T>
-          </Button>
+          </ReviewButton>
           {filter !== "mine" && availableAuthors.length > 1 ? (
             <div className="w-40">
               <Select
                 value={effectiveAuthorFilter}
                 onValueChange={(value) => setAuthorFilter(value ?? "all")}
               >
-                <SelectTrigger size="xs">
-                  <SelectValue>
-                    {effectiveAuthorFilter === "all" ? (
-                      <T>All authors</T>
-                    ) : (
-                      `@${effectiveAuthorFilter}`
-                    )}
-                  </SelectValue>
-                </SelectTrigger>
+                <Tooltip>
+                  <TooltipTrigger render={<SelectTrigger size="xs" />}>
+                    <SelectValue>
+                      {effectiveAuthorFilter === "all" ? (
+                        <T>All authors</T>
+                      ) : (
+                        `@${effectiveAuthorFilter}`
+                      )}
+                    </SelectValue>
+                  </TooltipTrigger>
+                  <TooltipPopup>{gt`Show only PRs from the selected author.`}</TooltipPopup>
+                </Tooltip>
                 <SelectPopup>
                   <SelectItem value="all">
                     <T>All authors</T>
@@ -2408,6 +2610,7 @@ export function ReviewDashboardPage() {
               <PrDetailPane
                 key={activeItem.key}
                 item={activeItem}
+                autoActEnabled={snapshot?.autoActEnabled ?? false}
                 isRunning={
                   activeItem.status === "running" ||
                   (snapshot?.activeRunKeys.includes(activeItem.key) ?? false)

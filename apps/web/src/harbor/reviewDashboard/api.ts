@@ -92,6 +92,16 @@ export interface AutoActionLogEntry {
   readonly detail?: string;
 }
 
+export interface ReviewActivityEntry {
+  readonly id: string;
+  readonly kind: "review" | "follow_up" | "manual" | "github" | "error";
+  readonly at: string;
+  readonly headSha: string;
+  readonly summary: string;
+  readonly detail?: string;
+  readonly url?: string;
+}
+
 export interface PrReviewRecord {
   readonly key: string;
   readonly repo: string;
@@ -144,6 +154,8 @@ export interface PrReviewRecord {
   readonly lastFollowUpSignature: string | null;
   readonly lastReadSignature?: string | null;
   readonly lastActivityNote: string | null;
+  readonly activity?: ReadonlyArray<ReviewActivityEntry>;
+  readonly activityCount?: number;
   readonly autoActions?: ReadonlyArray<AutoActionLogEntry>;
   readonly error: string | null;
 }
@@ -199,6 +211,13 @@ async function requestJson<T>(
 
 export function fetchReviewDashboard(): Promise<ApiResult<ReviewDashboardSnapshot>> {
   return requestJson<ReviewDashboardSnapshot>("/api/harbor/reviews");
+}
+
+export function fetchReviewActivity(key: string) {
+  return requestJson<ReadonlyArray<ReviewActivityEntry>>("/api/harbor/reviews/activity", {
+    method: "POST",
+    body: { key },
+  });
 }
 
 export function syncReviewDashboard(): Promise<ApiResult<ReviewDashboardSnapshot>> {

@@ -113,6 +113,19 @@ const getSnapshotRoute = HttpRouter.add(
   }),
 );
 
+const activityRoute = HttpRouter.add(
+  "POST",
+  "/api/harbor/reviews/activity",
+  Effect.gen(function* () {
+    const denied = yield* requireScope(AuthOrchestrationReadScope);
+    if (denied !== null) return denied;
+    const body = yield* readBodyJson(KeyBody);
+    if (body === null) return jsonResponse({ error: "invalid_body" }, 400);
+    const service = yield* ReviewDashboardService.ReviewDashboardService;
+    return yield* handleServiceResult(service.getActivity(body.key));
+  }),
+);
+
 const syncRoute = HttpRouter.add(
   "POST",
   "/api/harbor/reviews/sync",
@@ -306,6 +319,7 @@ const markReadRoute = HttpRouter.add(
 
 export const layer = Layer.mergeAll(
   getSnapshotRoute,
+  activityRoute,
   syncRoute,
   settingsRoute,
   runReviewRoute,

@@ -118,6 +118,17 @@ export const AutoActionLogEntry = Schema.Struct({
 });
 export type AutoActionLogEntry = typeof AutoActionLogEntry.Type;
 
+export const ReviewActivityEntry = Schema.Struct({
+  id: Schema.String,
+  kind: Schema.Literals(["review", "follow_up", "manual", "github", "error"]),
+  at: Schema.String,
+  headSha: Schema.String,
+  summary: Schema.String,
+  detail: Schema.optional(Schema.String),
+  url: Schema.optional(Schema.String),
+});
+export type ReviewActivityEntry = typeof ReviewActivityEntry.Type;
+
 export const PrReviewRecord = Schema.Struct({
   key: Schema.String,
   repo: Schema.String,
@@ -170,6 +181,7 @@ export const PrReviewRecord = Schema.Struct({
   lastFollowUpSignature: Schema.NullOr(Schema.String),
   lastReadSignature: Schema.optional(Schema.NullOr(Schema.String)),
   lastActivityNote: Schema.NullOr(Schema.String),
+  activity: Schema.optional(Schema.Array(ReviewActivityEntry)),
   autoActions: Schema.optional(Schema.Array(AutoActionLogEntry)),
   error: Schema.NullOr(Schema.String),
 });
@@ -197,7 +209,12 @@ export const ReviewDashboardSnapshot = Schema.Struct({
   syncError: Schema.NullOr(Schema.String),
   activeRunKeys: Schema.Array(Schema.String),
   queuedRunKeys: Schema.Array(Schema.String),
-  items: Schema.Array(PrReviewRecord),
+  items: Schema.Array(
+    Schema.Struct({
+      ...PrReviewRecord.fields,
+      activityCount: Schema.optional(Schema.Number),
+    }),
+  ),
 });
 export type ReviewDashboardSnapshot = typeof ReviewDashboardSnapshot.Type;
 

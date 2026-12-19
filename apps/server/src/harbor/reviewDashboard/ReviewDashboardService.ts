@@ -38,6 +38,12 @@ import * as ImportedHistory from "../../orchestration-v2/importedHistory.ts";
 import { OrchestratorV2 } from "../../orchestration-v2/Orchestrator.ts";
 import * as ProviderSessionRuntime from "../../persistence/ProviderSessionRuntime.ts";
 import * as ProjectService from "../../project/ProjectService.ts";
+import {
+  addActivity,
+  githubActivity,
+  manualAction,
+  withHistory,
+} from "./ReviewDashboardActivity.ts";
 import { isDuplicateFeedback } from "./ReviewDashboardFeedback.ts";
 import {
   approveGithubPr,
@@ -73,6 +79,7 @@ import {
   type DraftThreadAction,
   type PrReviewRecord,
   type ReviewDashboardSnapshot,
+  type ReviewActivityEntry,
 } from "./ReviewDashboardTypes.ts";
 
 const DEFAULT_MAX_CONCURRENCY = 2;
@@ -273,6 +280,12 @@ function buildRecordFromSnapshot(
   viewer?: string,
 ): PrReviewRecord {
   const key = prReviewKey(snap.repo, snap.number);
+  const changes = githubActivity(snap, existing, nowIso, viewer);
+  // Loading older discussions for the first time should not reset read markers.
+  const newActivity =
+    changes.length > 0 &&
+    (existing?.activity?.some((event) => event.id === "github:opened") ||
+      changes.some((event) => Date.parse(event.at) > Date.parse(existing?.lastCheckedAt ?? "")));
   const viewerStatus = viewer ? viewerStatusFor(snap, viewer, existing) : null;
   const viewerReviewState = viewerStatus?.state ?? existing?.viewerReviewState ?? "NONE";
   const viewerReviewedSha = viewerStatus?.reviewedSha ?? existing?.viewerReviewedSha ?? null;
@@ -369,8 +382,9 @@ function buildRecordFromSnapshot(
     lastReviewedAt: existing?.lastReviewedAt ?? null,
     lastCheckedAt: nowIso,
     lastFollowUpSignature: existing?.lastFollowUpSignature ?? null,
-    lastReadSignature: existing?.lastReadSignature ?? null,
+    lastReadSignature: newActivity ? null : (existing?.lastReadSignature ?? null),
     lastActivityNote: existing?.lastActivityNote ?? null,
+    activity: addActivity(existing, ...changes),
     autoActions: existing?.autoActions ? [...existing.autoActions] : [],
     error: existing?.error ?? null,
   };
@@ -435,6 +449,7 @@ export class ReviewDashboardService extends Context.Service<
   ReviewDashboardService,
   {
     readonly getSnapshot: () => Effect.Effect<ReviewDashboardSnapshot>;
+    readonly getActivity: (key: string) => Effect.Effect<ReadonlyArray<ReviewActivityEntry>>;
     readonly syncQueue: () => Effect.Effect<ReviewDashboardSnapshot, ReviewDashboardError>;
     readonly updateSettings: (input: {
       readonly autoRunEnabled?: boolean | undefined;
@@ -542,7 +557,9 @@ const make = Effect.gen(function* () {
           // Any interrupted "running" status from before restart becomes idle again.
           items: sortRecords(
             loaded.value.items.map((item) =>
-              item.status === "running" ? { ...item, status: idleStatusFor(item) } : item,
+              withHistory(
+                item.status === "running" ? { ...item, status: idleStatusFor(item) } : item,
+              ),
             ),
             loaded.value.starredAuthors ?? [],
           ),
@@ -584,11 +601,20 @@ const make = Effect.gen(function* () {
     syncError: s.syncError,
     activeRunKeys: [...s.activeRunKeys],
     queuedRunKeys: [...s.queuedRunKeys],
-    items: [...s.items],
+    // The dashboard polls every five seconds. Fetch older activity only on expansion.
+    items: s.items.map((item) =>
+      item.activity && item.activity.length > 4
+        ? { ...item, activity: item.activity.slice(0, 4), activityCount: item.activity.length }
+        : item,
+    ),
   });
 
   const getSnapshot = Effect.fn("ReviewDashboardService.getSnapshot")(function* () {
     return toSnapshot(yield* Ref.get(stateRef));
+  });
+
+  const getActivity = Effect.fn("ReviewDashboardService.getActivity")(function* (key: string) {
+    return (yield* Ref.get(stateRef)).items.find((item) => item.key === key)?.activity ?? [];
   });
 
   const updateRecord = (key: string, fn: (rec: PrReviewRecord) => PrReviewRecord) =>
@@ -780,7 +806,7 @@ const make = Effect.gen(function* () {
                 newAutoActions.push({
                   id: `auto:approve:${snap.headSha.slice(0, 8)}:${nowIso}`,
                   kind: "approve",
-                  at: nowIso,
+                  at: yield* currentIso,
                   headSha: snap.headSha,
                   summary:
                     nits.length > 0
@@ -811,7 +837,7 @@ const make = Effect.gen(function* () {
                 newAutoActions.push({
                   id: `auto:post:${snap.headSha.slice(0, 8)}:${nowIso}`,
                   kind: "post_comments",
-                  at: nowIso,
+                  at: yield* currentIso,
                   headSha: snap.headSha,
                   summary,
                   detail: [
@@ -841,7 +867,7 @@ const make = Effect.gen(function* () {
                 newAutoActions.push({
                   id: `auto:note:${snap.headSha.slice(0, 8)}:${nowIso}`,
                   kind: "status_note",
-                  at: nowIso,
+                  at: yield* currentIso,
                   headSha: snap.headSha,
                   summary: "Auto-posted review status note",
                   detail: statusNote,
@@ -885,6 +911,14 @@ const make = Effect.gen(function* () {
               matchedProjectId: repoProject.projectId ?? prev.matchedProjectId ?? null,
               lastReviewedSha: snap.headSha,
               lastReviewedAt: nowIso,
+              activity: addActivity(base, {
+                id: `review:${nowIso}`,
+                kind: "review",
+                at: nowIso,
+                headSha: snap.headSha,
+                summary: `${prev.lastReviewedSha ? "Re-review" : "Code review"} completed · ${parsed.triageRoute === "ai_sufficient" ? "AI sufficient" : "Human review needed"}`,
+                detail: parsed.howSummary || parsed.whySummary || parsed.triageReason,
+              }),
               lastCheckedAt: nowIso,
               lastFollowUpSignature: sig,
               lastActivityNote: activityNote,
@@ -896,11 +930,25 @@ const make = Effect.gen(function* () {
       )
       .pipe(
         Effect.catch((error) =>
-          updateRecord(key, (prev) => ({
-            ...prev,
-            status: "error",
-            error: error instanceof Error ? error.message : String(error),
-          })),
+          currentIso.pipe(
+            Effect.flatMap((at) => {
+              const message = error instanceof Error ? error.message : String(error);
+              return updateRecord(key, (prev) => ({
+                ...prev,
+                status: "error",
+                error: message,
+                lastReadSignature: null,
+                activity: addActivity(prev, {
+                  id: `error:${at}`,
+                  kind: "error",
+                  at,
+                  headSha: prev.headSha,
+                  summary: prev.lastReviewedSha ? "Re-review failed" : "Code review failed",
+                  detail: message,
+                }),
+              }));
+            }),
+          ),
         ),
         Effect.onInterrupt(() =>
           updateRecord(key, (prev) => ({
@@ -973,7 +1021,6 @@ const make = Effect.gen(function* () {
             return;
           }
 
-          const nowIso = yield* currentIso;
           const reviewerThreads = snapshot.reviewThreads.filter((t) =>
             t.comments.some((c) => c.author.toLowerCase() === viewer.toLowerCase()),
           );
@@ -989,16 +1036,30 @@ const make = Effect.gen(function* () {
             resumeSessionId: record.claudeSessionId,
           }).pipe(Effect.option);
 
-          if (followUp._tag === "None") {
+          const nowIso = yield* currentIso;
+          const refreshed =
+            followUp._tag === "Some"
+              ? yield* fetchPrSnapshot(record.repo, record.number).pipe(Effect.option)
+              : Option.none();
+          if (followUp._tag === "None" || refreshed._tag === "None") {
             yield* updateRecord(key, (prev) => ({
               ...prev,
               lastCheckedAt: nowIso,
+              lastReadSignature: null,
+              activity: addActivity(prev, {
+                id: `follow-up-error:${nowIso}`,
+                kind: "error",
+                at: nowIso,
+                headSha: snapshot.headSha,
+                summary:
+                  followUp._tag === "None"
+                    ? "Follow-up review failed"
+                    : "Could not verify the PR on GitHub after follow-up",
+              }),
             }));
             return;
           }
 
-          const refreshed = yield* fetchPrSnapshot(record.repo, record.number).pipe(Effect.option);
-          if (refreshed._tag === "None") return;
           const live = refreshed.value;
           const viewerStatus = viewerStatusFor(live, viewer, record);
           if (
@@ -1007,7 +1068,19 @@ const make = Effect.gen(function* () {
             reviewSignature(live) !== plan.signature ||
             discussionChanged(snapshot, live)
           ) {
-            yield* updateRecord(key, (prev) => buildRecordFromSnapshot(live, prev, nowIso, viewer));
+            yield* updateRecord(key, (prev) => {
+              const base = buildRecordFromSnapshot(live, prev, nowIso, viewer);
+              return {
+                ...base,
+                activity: addActivity(base, {
+                  id: `follow-up:${nowIso}`,
+                  kind: "follow_up",
+                  at: nowIso,
+                  headSha: snapshot.headSha,
+                  summary: "Skipped follow-up actions because the PR changed during review",
+                }),
+              };
+            });
             return;
           }
           const latestState = yield* Ref.get(stateRef);
@@ -1078,7 +1151,7 @@ const make = Effect.gen(function* () {
                 newAutoActions.push({
                   id: `auto:${action.proposedAction}:${action.threadId}:${nowIso}`,
                   kind: action.proposedAction,
-                  at: nowIso,
+                  at: yield* currentIso,
                   headSha: live.headSha,
                   summary: `${verb} ${loc}`,
                   detail: replyText || action.reason,
@@ -1133,7 +1206,7 @@ const make = Effect.gen(function* () {
                 newAutoActions.push({
                   id: `auto:approve:${live.headSha.slice(0, 8)}:${nowIso}`,
                   kind: "approve",
-                  at: nowIso,
+                  at: yield* currentIso,
                   headSha: live.headSha,
                   summary: "Auto-approved PR",
                   detail: approvalSummary,
@@ -1166,6 +1239,15 @@ const make = Effect.gen(function* () {
               draftApproval: retryCi ? pendingAssessment(live.checks) : nextDraftApproval,
               lastCheckedAt: nowIso,
               lastFollowUpSignature: retryCi ? prev.lastFollowUpSignature : plan.signature,
+              lastReadSignature: null,
+              activity: addActivity(base, {
+                id: `follow-up:${nowIso}`,
+                kind: "follow_up",
+                at: nowIso,
+                headSha: live.headSha,
+                summary: plan.ciOnly ? "Rechecked CI results" : "Follow-up review completed",
+                detail: followUp.value.activityNote,
+              }),
               lastActivityNote: activityNote,
               autoActions: [...(prev.autoActions ?? []), ...newAutoActions],
             };
@@ -1304,7 +1386,7 @@ const make = Effect.gen(function* () {
         const newAction: AutoActionLogEntry = {
           id: `auto:approve:${live.headSha.slice(0, 8)}:${nowIso}`,
           kind: "approve",
-          at: nowIso,
+          at: yield* currentIso,
           headSha: live.headSha,
           summary:
             nits.length > 0
@@ -1496,28 +1578,15 @@ const make = Effect.gen(function* () {
 
     const nowIso = yield* currentIso;
     const existingItems = (yield* Ref.get(stateRef)).items;
-    const existingByKey = new Map(existingItems.map((i) => [i.key, i]));
-    const seenKeys = new Set<string>();
-    const liveSnapshots = new Map<string, GithubPrSnapshot>();
-    const newlyMergedRecords: Array<PrReviewRecord> = [];
-    const nextItems: Array<PrReviewRecord> = [];
-
-    for (const snap of fetched.items) {
-      const key = prReviewKey(snap.repo, snap.number);
-      seenKeys.add(key);
-      liveSnapshots.set(key, snap);
-      const prev = existingByKey.get(key);
-      const next = buildRecordFromSnapshot(snap, prev, nowIso, fetched.viewer);
-      if (prev && prev.prState !== "MERGED" && next.prState === "MERGED") {
-        newlyMergedRecords.push(next);
-      }
-      nextItems.push(next);
-    }
+    const liveSnapshots = new Map(
+      fetched.items.map((snap) => [prReviewKey(snap.repo, snap.number), snap]),
+    );
+    const retained = new Set<string>();
 
     const nowMs = Date.parse(nowIso);
     // Refresh previously open reviewed/threaded/auto-acted PRs that fell out of the open search query.
     for (const prev of existingItems) {
-      if (seenKeys.has(prev.key)) continue;
+      if (liveSnapshots.has(prev.key)) continue;
       const keepableHistory =
         prev.lastReviewedSha !== null ||
         prev.harborThreadId !== null ||
@@ -1526,13 +1595,8 @@ const make = Effect.gen(function* () {
         const refreshed = yield* fetchPrSnapshot(prev.repo, prev.number).pipe(Effect.option);
         if (refreshed._tag === "Some") {
           liveSnapshots.set(prev.key, refreshed.value);
-          const next = buildRecordFromSnapshot(refreshed.value, prev, nowIso, fetched.viewer);
-          if (next.prState === "MERGED") {
-            newlyMergedRecords.push(next);
-          }
-          nextItems.push(next);
         } else {
-          nextItems.push(prev);
+          retained.add(prev.key);
         }
       } else if (keepableHistory) {
         const updatedMs = Date.parse(prev.updatedAt);
@@ -1541,18 +1605,34 @@ const make = Effect.gen(function* () {
           !Number.isFinite(nowMs) ||
           nowMs - updatedMs <= MERGED_RETENTION_MS;
         if (withinRetention) {
-          nextItems.push(prev);
+          retained.add(prev.key);
         }
       }
     }
 
-    yield* Ref.update(stateRef, (s) => ({
-      ...s,
-      syncing: false,
-      syncError: null,
-      lastSyncedAt: nowIso,
-      items: sortRecords(nextItems, s.starredAuthors),
-    }));
+    // A review can finish while GitHub fetches the rest of the queue. Apply the
+    // snapshots to the latest records so a refresh never drops its report or activity.
+    const newlyMergedRecords = yield* Ref.modify(stateRef, (s) => {
+      const latest = new Map(s.items.map((item) => [item.key, item]));
+      const nextItems = s.items.filter((item) => retained.has(item.key));
+      const merged: PrReviewRecord[] = [];
+      for (const [key, snap] of liveSnapshots) {
+        const prev = latest.get(key);
+        const next = buildRecordFromSnapshot(snap, prev, nowIso, fetched.viewer);
+        if (prev && prev.prState !== "MERGED" && next.prState === "MERGED") merged.push(next);
+        nextItems.push(next);
+      }
+      return [
+        merged,
+        {
+          ...s,
+          syncing: false,
+          syncError: null,
+          lastSyncedAt: nowIso,
+          items: sortRecords(nextItems, s.starredAuthors),
+        },
+      ] as const;
+    });
     yield* persistState();
     for (const mergedRecord of newlyMergedRecords) {
       yield* settleReviewThreadIfNeeded(mergedRecord);
@@ -1729,7 +1809,13 @@ const make = Effect.gen(function* () {
       yield* updateRecord(input.key, (prev) => ({
         ...prev,
         watchEnabled: !prev.autoReviewSkipped && prev.prState === "OPEN",
-        lastActivityNote: `Posted ${selected.length} inline comment${selected.length === 1 ? "" : "s"} to GitHub.`,
+        ...manualAction(
+          prev,
+          nowIso,
+          "post_comments",
+          `Posted ${selected.length} inline comment${selected.length === 1 ? "" : "s"} to GitHub.`,
+          selected.map((c) => `- \`${c.path}:${c.line}\`: ${c.body}`).join("\n"),
+        ),
         draftComments: prev.draftComments.map((c) =>
           idSet.has(c.id)
             ? {
@@ -1774,7 +1860,7 @@ const make = Effect.gen(function* () {
       viewerReviewState: "APPROVED",
       viewerReviewedSha: prev.headSha,
       viewerReviewedAt: nowIso,
-      lastActivityNote: "Approved PR on GitHub.",
+      ...manualAction(prev, nowIso, "approve", "Approved PR on GitHub.", body),
       draftApproval: {
         eligible: true,
         reason: prev.draftApproval?.reason ?? "Approved by user.",
@@ -1825,7 +1911,7 @@ const make = Effect.gen(function* () {
       status: "merged",
       watchEnabled: false,
       lastCheckedAt: nowIso,
-      lastActivityNote: "Merged PR on GitHub.",
+      ...manualAction(prev, nowIso, "merge", "Merged PR on GitHub."),
     }));
     yield* settleReviewThreadIfNeeded(record);
     return toSnapshot(yield* Ref.get(stateRef));
@@ -1868,7 +1954,7 @@ const make = Effect.gen(function* () {
       status: "closed",
       watchEnabled: false,
       lastCheckedAt: nowIso,
-      lastActivityNote: "Closed PR on GitHub.",
+      ...manualAction(prev, nowIso, "close", "Closed PR on GitHub."),
     }));
     return toSnapshot(yield* Ref.get(stateRef));
   }, provideRuntime);
@@ -1916,7 +2002,13 @@ const make = Effect.gen(function* () {
       const nowIso = yield* currentIso;
       yield* updateRecord(input.key, (prev) => ({
         ...prev,
-        lastActivityNote: `Executed ${action.proposedAction} on ${action.path || "review thread"}.`,
+        ...manualAction(
+          prev,
+          nowIso,
+          action.proposedAction,
+          `${action.proposedAction === "resolve" ? "Resolved" : action.proposedAction === "unresolve" ? "Reopened" : "Replied to"} the discussion on ${action.path || "GitHub"}.`,
+          input.replyBody ?? action.draftReply,
+        ),
         draftThreadActions: prev.draftThreadActions.map((a) =>
           a.id === input.actionId
             ? {
@@ -1955,7 +2047,7 @@ const make = Effect.gen(function* () {
       yield* updateRecord(input.key, (prev) => ({
         ...prev,
         lastCheckedAt: nowIso,
-        lastActivityNote: "Resolved your review thread on GitHub.",
+        ...manualAction(prev, nowIso, "resolve", "Resolved your review thread on GitHub."),
         viewerUnresolvedThreads: (prev.viewerUnresolvedThreads ?? []).filter(
           (t) => t.threadId !== input.threadId,
         ),
@@ -2210,6 +2302,7 @@ const make = Effect.gen(function* () {
 
   return ReviewDashboardService.of({
     getSnapshot,
+    getActivity,
     syncQueue,
     updateSettings,
     triggerReview,
