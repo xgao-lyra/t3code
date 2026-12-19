@@ -48,6 +48,7 @@ import { cn } from "~/lib/utils";
 import { useProjects, useQuietThreadShells } from "~/state/entities";
 import { usePrimaryEnvironmentId } from "~/state/environments";
 import { buildThreadRouteParams } from "~/threadRoutes";
+import { COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS } from "~/workspaceTitlebar";
 import type {
   EnvironmentProject,
   EnvironmentThreadShell,
@@ -740,11 +741,11 @@ function PrDetailPane({
   };
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
+    <div className="scrollbar-gutter-both flex min-h-0 flex-1 flex-col overflow-y-auto [@media(max-height:42rem)]:block">
       <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border px-4 py-3">
-        <div className="min-w-0 flex-1">
+        <div className="min-w-0 flex-[1_1_28rem]">
           <div className="mb-1 flex items-center gap-2">
-            <div className="md:hidden">
+            <div className="@3xl/reviews:hidden">
               <Button size="xs" variant="ghost" onClick={onBackMobile}>
                 <ArrowLeftIcon />
                 <T>Queue</T>
@@ -773,7 +774,7 @@ function PrDetailPane({
                 </TooltipTrigger>
                 <TooltipPopup>{copiedUrl ? <T>Copied!</T> : <T>Copy PR link</T>}</TooltipPopup>
               </Tooltip>
-              <span className="shrink-0">· @{item.author}</span>
+              <span className="truncate">· @{item.author}</span>
               {!item.authoredByViewer ? (
                 <Tooltip>
                   <TooltipTrigger
@@ -816,7 +817,9 @@ function PrDetailPane({
               <span className="shrink-0">· {item.headSha.slice(0, 8)}</span>
             </span>
           </div>
-          <h2 className="text-base font-semibold leading-snug text-foreground">{item.title}</h2>
+          <h2 className="text-base font-semibold leading-snug wrap-anywhere text-foreground">
+            {item.title}
+          </h2>
           <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
             {item.authoredByViewer ? (
               <MyPrStatusBadges item={item} />
@@ -865,7 +868,7 @@ function PrDetailPane({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
           {showUnreadControl ? (
             <Tooltip>
               <TooltipTrigger
@@ -1006,7 +1009,7 @@ function PrDetailPane({
         </div>
       </div>
 
-      <ScrollArea className="min-h-0 flex-1">
+      <ScrollArea className="h-auto min-h-0 flex-1">
         <div className="mx-auto flex max-w-4xl flex-col gap-4 p-4">
           {(item.autoActions?.length ?? 0) > 0 ? (
             <section className="flex flex-col gap-2.5 rounded-lg border border-info/35 bg-info/5 p-3.5">
@@ -1398,7 +1401,7 @@ function PrDetailPane({
           ) : null}
 
           {item.error ? (
-            <div className="rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-sm text-destructive-foreground">
+            <div className="rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-sm wrap-anywhere text-destructive-foreground">
               <strong>
                 <T>Last run error:</T>
               </strong>{" "}
@@ -2135,8 +2138,13 @@ export function ReviewDashboardPage() {
 
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col bg-background">
-      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-2.5">
-        <div className="flex flex-wrap items-center gap-2">
+      <header className="flex flex-wrap items-center justify-between gap-y-2 border-b border-border py-2.5 pr-4">
+        <div
+          className={cn(
+            "flex flex-wrap items-center gap-2 pl-4",
+            COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS,
+          )}
+        >
           <h1 className="text-sm font-semibold text-foreground">
             <T>Code review</T>
           </h1>
@@ -2157,7 +2165,7 @@ export function ReviewDashboardPage() {
           ) : null}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2.5 pl-4">
           {totalInFlight > 0 ? (
             <Button
               size="xs"
@@ -2360,11 +2368,11 @@ export function ReviewDashboardPage() {
           }}
         />
       ) : (
-        <div className="flex min-h-0 flex-1 overflow-hidden">
+        <div className="@container/reviews flex min-h-0 flex-1 overflow-hidden">
           <aside
             className={cn(
-              "flex w-full shrink-0 flex-col border-r border-border md:w-88",
-              mobileDetailOpen && activeItem ? "hidden md:flex" : "flex",
+              "flex w-full shrink-0 flex-col border-r border-border @3xl/reviews:w-88",
+              mobileDetailOpen && activeItem ? "hidden @3xl/reviews:flex" : "flex",
             )}
           >
             <ScrollArea className="min-h-0 flex-1">
@@ -2393,7 +2401,7 @@ export function ReviewDashboardPage() {
           <main
             className={cn(
               "min-h-0 min-w-0 flex-1 flex-col",
-              mobileDetailOpen && activeItem ? "flex" : "hidden md:flex",
+              mobileDetailOpen && activeItem ? "flex" : "hidden @3xl/reviews:flex",
             )}
           >
             {activeItem ? (
