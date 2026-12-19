@@ -989,7 +989,7 @@ const make = Effect.gen(function* () {
             resumeSessionId: record.claudeSessionId,
           }).pipe(Effect.option);
 
-          if (followUp._tag === "None" || (plan.ciOnly && !followUp.value.draftApproval)) {
+          if (followUp._tag === "None") {
             yield* updateRecord(key, (prev) => ({
               ...prev,
               lastCheckedAt: nowIso,
@@ -1145,6 +1145,8 @@ const make = Effect.gen(function* () {
           yield* updateRecord(key, (prev) => {
             const base = buildRecordFromSnapshot(live, prev, nowIso, viewer);
             const isApprovedNow = autoApproved || base.viewerReviewState === "APPROVED";
+            // Save a stricter route even when CI assessment is incomplete. Retry CI on the next sync.
+            const retryCi = plan.ciOnly && !nextDraftApproval;
             return {
               ...base,
               status: isApprovedNow ? "approved" : base.status,
@@ -1161,9 +1163,9 @@ const make = Effect.gen(function* () {
               draftThreadActions: nextThreadActions,
               triageRoute: followUp.value.triageRoute,
               triageReason: followUp.value.triageReason ?? base.triageReason,
-              draftApproval: nextDraftApproval,
+              draftApproval: retryCi ? pendingAssessment(live.checks) : nextDraftApproval,
               lastCheckedAt: nowIso,
-              lastFollowUpSignature: plan.signature,
+              lastFollowUpSignature: retryCi ? prev.lastFollowUpSignature : plan.signature,
               lastActivityNote: activityNote,
               autoActions: [...(prev.autoActions ?? []), ...newAutoActions],
             };

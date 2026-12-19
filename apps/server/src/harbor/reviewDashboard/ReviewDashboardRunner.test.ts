@@ -105,9 +105,19 @@ describe("ReviewDashboardRunner parsing", () => {
     expect(
       parseFollowUpOutput(output(evidence, true), "ai_sufficient").draftApproval?.eligible,
     ).toBe(true);
-    expect(
-      parseFollowUpOutput(output(evidence, true), "human_review").draftApproval?.eligible,
-    ).toBe(false);
+    for (const previous of ["human_review", "pending"] as const) {
+      expect(parseFollowUpOutput(output(evidence, true), previous)).toMatchObject({
+        triageRoute: previous,
+        triageReason: null,
+        draftApproval: { eligible: false },
+      });
+    }
+    expect(parseFollowUpOutput("Incomplete analysis", "ai_sufficient")).toMatchObject({
+      triageRoute: "human_review",
+      triageReason: null,
+      activityNote: expect.stringContaining("classification"),
+      draftApproval: null,
+    });
   });
 
   it("escalates a previously AI-sufficient PR when a push adds a migration", () => {
@@ -123,6 +133,21 @@ describe("ReviewDashboardRunner parsing", () => {
     expect(parseFollowUpOutput(output, "ai_sufficient")).toMatchObject({
       triageRoute: "human_review",
       draftApproval: { eligible: false },
+    });
+    const missingReason = output.replace("New index on the payments table.", "");
+    expect(parseFollowUpOutput(missingReason, "human_review").triageReason).toBeNull();
+    const withoutDraft = [
+      "```harbor-review-json",
+      JSON.stringify({
+        triageRoute: "human_review",
+        triageReason: "New index on the payments table.",
+      }),
+      "```",
+    ].join("\n");
+    expect(parseFollowUpOutput(withoutDraft, "ai_sufficient")).toMatchObject({
+      triageRoute: "human_review",
+      triageReason: "New index on the payments table.",
+      draftApproval: null,
     });
   });
 

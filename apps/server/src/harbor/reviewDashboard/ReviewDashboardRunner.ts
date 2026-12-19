@@ -62,11 +62,12 @@ const resolveClaudeBinary = Effect.fn("ReviewDashboardRunner.resolveClaudeBinary
 
 const reviewPolicy = [
   "Classify the entire current PR from its actual changes. Consider both the consequences of an error and how likely a regression is. Apply these rules in order:",
-  "1. Always choose human_review for required human sign-off, ANY database schema change or migration (including ORM, DDL, indexes and constraints), unresolved product or architecture decisions, unclear impact, or loss of unique coverage in a high-consequence area. No exception overrides these rules.",
-  "2. High-consequence behavior includes authentication, access to member data, consent, payment and care routing. Changes to who has access, session lifetime, entitlements or intended business rules need human_review. Merely touching a sensitive file does not.",
-  "3. A narrow bug fix in a high-consequence path can be ai_sufficient when it clearly restores an established rule. Require unambiguous intent, a straightforward and reversible change, known affected callers, unchanged valid behavior, and specific tests covering BOTH the defect and plausible regressions on valid paths. Explain why regression risk is negligible. If evidence is missing, choose human_review. A small diff or green CI alone is insufficient.",
-  "4. Routine, clearly specified, limited and reversible changes following an established pattern can be ai_sufficient when tests or CI can verify them. Mechanical refactors qualify even in sensitive areas if behavior is demonstrably identical. A refactor that changes runtime semantics requires human_review. Default to human_review when uncertain.",
+  "1. Always choose human_review for required human sign-off, ANY database schema change or migration (including ORM, DDL, indexes and constraints), unresolved product or architecture decisions, unclear impact, or loss of unique coverage in a high-consequence area.",
+  "2. Always choose human_review for changes to who has access, entitlements, intended business rules, or meaningful authentication or session behavior (login, MFA, token or session issuance, refresh, expiry and revocation). This includes fixes that restore documented behavior. Rules 1 and 2 have no exceptions.",
+  "3. High-consequence areas include authentication, member data access, consent, payment and care routing. Unless rule 1 or 2 applies, a behavior change here can be ai_sufficient ONLY for a narrow bug fix that restores an established rule. Require unambiguous intent, a straightforward and reversible change, known affected callers, unchanged valid behavior, and specific tests covering BOTH the defect and plausible regressions on valid paths. Explain why regression risk is negligible. Otherwise choose human_review.",
+  "4. Outside high-consequence behavior, routine, clearly specified, limited and reversible changes following an established pattern can be ai_sufficient when tests or CI can verify them. In sensitive areas this rule allows only demonstrably behavior-preserving mechanical changes. All refactors that change runtime semantics require human_review. Default to human_review when uncertain.",
   "In triageReason cite the deciding code and evidence. For a sensitive fix name the regression tests and the valid behavior they protect. Keep CI status separate from routing.",
+  "Verify which checks and tests are required on this commit. If any are missing or you cannot establish that they ran and passed, set ciVerified and eligible to false.",
   "Approval additionally requires ai_sufficient, no unresolved blockers (including existing feedback), and passing required checks for this exact head, with relevant tests run and no unexpected skips. Missing, pending or failed CI cannot authorize approval. Nits alone do not block it.",
 ];
 
@@ -213,21 +214,21 @@ function normalizeConfidence(value: unknown): DraftCommentConfidence {
     : "CONFIDENT";
 }
 
-function parseTriage(json: Record<string, unknown>, previous?: ReviewTriageRoute) {
+function parseTriage(
+  json: Record<string, unknown>,
+  previous?: ReviewTriageRoute,
+): { triageRoute: ReviewTriageRoute; triageReason: string | null } {
   const reason = typeof json.triageReason === "string" ? json.triageReason.trim() : "";
-  const valid =
-    reason && (json.triageRoute === "human_review" || json.triageRoute === "ai_sufficient");
-  if (previous && previous !== "ai_sufficient" && json.triageRoute !== "human_review") {
+  const route = json.triageRoute;
+  if (route === "ai_sufficient" && previous && previous !== "ai_sufficient") {
     return { triageRoute: previous, triageReason: null };
   }
-  const triageRoute: ReviewTriageRoute =
-    valid && json.triageRoute === "ai_sufficient" ? "ai_sufficient" : "human_review";
-  return {
-    triageRoute,
-    triageReason: valid
-      ? reason
-      : "Human review required because the review did not provide a valid classification and rationale.",
-  };
+  if (!reason || (route !== "human_review" && route !== "ai_sufficient")) {
+    const triageRoute: ReviewTriageRoute =
+      previous === "pending" && route !== "human_review" ? "pending" : "human_review";
+    return { triageRoute, triageReason: null };
+  }
+  return { triageRoute: route, triageReason: reason };
 }
 
 function normalizeThreadAction(value: unknown): DraftThreadActionKind {
@@ -365,7 +366,9 @@ export function parseInitialReviewOutput(rawText: string): ParsedReviewOutput {
     scopeSummary: typeof json.scopeSummary === "string" ? json.scopeSummary : "",
     skillStatus: typeof json.skillStatus === "string" ? json.skillStatus : "",
     triageRoute,
-    triageReason: triageReason ?? "",
+    triageReason:
+      triageReason ??
+      "Human review required because the review did not provide a valid classification and rationale.",
     statusNote: typeof json.statusNote === "string" ? json.statusNote.trim() : "",
     draftComments,
     draftApproval,
@@ -438,9 +441,11 @@ export function parseFollowUpOutput(
     triageRoute,
     triageReason,
     activityNote:
-      typeof json.activityNote === "string" && json.activityNote.trim()
-        ? json.activityNote.trim()
-        : "Follow-up verification completed.",
+      triageReason === null
+        ? "Follow-up classification was missing or inconsistent. Automatic approval is disabled. Any previous rationale is retained."
+        : typeof json.activityNote === "string" && json.activityNote.trim()
+          ? json.activityNote.trim()
+          : "Follow-up verification completed.",
     draftThreadActions,
     draftApproval,
   };
