@@ -138,14 +138,14 @@ function checksAreCleanForAutoApproval(checks: ReadonlyArray<CheckRunSummary>): 
     }
     if (status !== "COMPLETED" && conclusion === "") {
       pending += 1;
-    } else if (conclusion === "SUCCESS" || conclusion === "NEUTRAL") {
+    } else if (conclusion === "SUCCESS") {
       passed += 1;
-    } else if (conclusion !== "SKIPPED") {
+    } else if (conclusion !== "NEUTRAL" && conclusion !== "SKIPPED") {
       failed += 1;
     }
   }
   if (failed > 0 || pending > 0) return false;
-  return checks.length === 0 || passed > 0;
+  return passed > 0;
 }
 
 function selectAutoPostComments(
@@ -1104,7 +1104,7 @@ const make = Effect.gen(function* () {
 
             const approvalSummary = (nextDraftApproval?.summaryComment ?? "").trim();
             const eligibleToApprove =
-              record.triageRoute === "ai_sufficient" &&
+              followUp.value.triageRoute === "ai_sufficient" &&
               !blockingActionTaken &&
               remainingUnresolved.size === 0 &&
               (!viewerStatus.waitingOnAuthor || resolvedThreadIds.size > 0) &&
@@ -1159,6 +1159,7 @@ const make = Effect.gen(function* () {
               claudeModel: followUp.value.claudeModel ?? prev.claudeModel ?? null,
               reviewCwd: prev.reviewCwd ?? cwd,
               draftThreadActions: nextThreadActions,
+              triageRoute: followUp.value.triageRoute,
               triageReason: followUp.value.triageReason ?? base.triageReason,
               draftApproval: nextDraftApproval,
               lastCheckedAt: nowIso,

@@ -38,6 +38,7 @@ export interface ParsedReviewOutput {
 }
 
 export interface ParsedFollowUpOutput {
+  readonly triageRoute: ReviewTriageRoute;
   readonly activityNote: string;
   readonly triageReason: string | null;
   readonly draftThreadActions: ReadonlyArray<DraftThreadAction>;
@@ -59,6 +60,16 @@ const resolveClaudeBinary = Effect.fn("ReviewDashboardRunner.resolveClaudeBinary
   return "claude";
 });
 
+const reviewPolicy = [
+  "Classify the entire current PR from its actual changes. Consider both the consequences of an error and how likely a regression is. Apply these rules in order:",
+  "1. Always choose human_review for required human sign-off, ANY database schema change or migration (including ORM, DDL, indexes and constraints), unresolved product or architecture decisions, unclear impact, or loss of unique coverage in a high-consequence area. No exception overrides these rules.",
+  "2. High-consequence behavior includes authentication, access to member data, consent, payment and care routing. Changes to who has access, session lifetime, entitlements or intended business rules need human_review. Merely touching a sensitive file does not.",
+  "3. A narrow bug fix in a high-consequence path can be ai_sufficient when it clearly restores an established rule. Require unambiguous intent, a straightforward and reversible change, known affected callers, unchanged valid behavior, and specific tests covering BOTH the defect and plausible regressions on valid paths. Explain why regression risk is negligible. If evidence is missing, choose human_review. A small diff or green CI alone is insufficient.",
+  "4. Routine, clearly specified, limited and reversible changes following an established pattern can be ai_sufficient when tests or CI can verify them. Mechanical refactors qualify even in sensitive areas if behavior is demonstrably identical. A refactor that changes runtime semantics requires human_review. Default to human_review when uncertain.",
+  "In triageReason cite the deciding code and evidence. For a sensitive fix name the regression tests and the valid behavior they protect. Keep CI status separate from routing.",
+  "Approval additionally requires ai_sufficient, no unresolved blockers (including existing feedback), and passing required checks for this exact head, with relevant tests run and no unexpected skips. Missing, pending or failed CI cannot authorize approval. Nits alone do not block it.",
+];
+
 function buildInitialReviewPrompt(pr: GithubPrSnapshot): string {
   const checksSummary =
     pr.checks.length === 0
@@ -76,9 +87,7 @@ function buildInitialReviewPrompt(pr: GithubPrSnapshot): string {
     "IMPORTANT RULES:",
     "- This is strictly READ-ONLY. Never edit code, commit, push, or post anything to GitHub (no comments, approvals, reactions, or thread resolves).",
     "- Follow `/code-review-xu` in order (`pstack:why`, `pstack:how`, `code-review medium`, `pstack:blast-radius`, ticket scope check, confidence pass) and produce the full plain-language report (**Why**, **How**, **Findings**, **Scope**, **Dropped**, **Skill status**).",
-    "- After the report, also classify the PR using Xu's triage policy from what the diff actually changes, not just which folder or domain it touches:",
-    "  - `human_review`: when a rule requires human sign-off, the PR includes ANY database schema change or migration (Flyway/Alembic/Liquibase/SQL migrations, table/column/index/constraint DDL, or ORM schema migrations), the PR makes a product or architecture decision the ticket leaves open, blast radius is unclear, or the diff changes runtime behavior, conditions, queries, permissions, or data flow in a high-consequence area (at Lyra: who can see member data, give consent, receive payment, or get routed to care), or deletes unique test coverage there.",
-    "  - `ai_sufficient`: when intended behavior is clear, follows an established pattern, impact is limited and easy to undo, and tests/CI can verify the result. Purely mechanical, behavior-preserving refactors (lint/syntax cleanups, type annotations, static-class-to-object conversions with identical call sites and `this` bindings) stay `ai_sufficient` even inside sensitive domains when tests/CI pass. If a refactor alters runtime semantics (such as `this` binding, render timing, query shape, or branching), route to `human_review`.",
+    ...reviewPolicy,
     "- Inspect exact-head CI checks below (and via read-only `gh` if needed) to spot failed required checks or unexpectedly skipped build/test/Cypress jobs:",
     checksSummary,
     "",
@@ -157,13 +166,15 @@ function buildFollowUpPrompt(input: {
       ? "2. This is a CI-only refresh. Return an empty draftThreadActions array."
       : "2. Only for threads involving this reviewer that need action, propose `resolve` (if truly addressed in code or valid reasoned reply), `unresolve` (if resolved prematurely without fixing), or `reply` (if still open and needs a concise follow-up in Xu's voice). Never propose editing an already resolved comment.",
     `Previous triage rationale: ${input.triageReason}`,
-    "Refresh CI notes, reason and approval draft for either route. Keep the current triage route. Preserve its code-specific rationale in triageReason, removing transient CI claims. Never mark human_review eligible, even if CI is green.",
+    ...reviewPolicy,
+    "For a previously ai_sufficient PR, verify the current diff still qualifies, including every change since the reviewed head. Escalate to human_review if needed. Never promote a human_review or pending PR on a follow-up. Only a full review can do that. Refresh CI notes and the approval draft for either route.",
     "3. Evaluate whether the PR is now eligible for approval (`ai_sufficient` only, zero remaining blockers, exact-head required CI checks passing with no unexpected skips). If previously pending CI checks have now finished on this head, inspect their results, set `ciVerified` and `eligible` accordingly, and write a final approval `summaryComment` citing the completed runs (never say CI is still pending when it has passed).",
     "",
     "Return ONE fenced `harbor-review-json` block:",
     "```harbor-review-json",
     "{",
-    '  "triageReason": "original code-specific rationale without transient CI status",',
+    '  "triageRoute": "human_review" | "ai_sufficient",',
+    '  "triageReason": "current code-specific rationale and evidence without transient CI status",',
     '  "activityNote": "1-2 sentence summary of what changed since last check",',
     '  "draftThreadActions": [',
     "    {",
@@ -202,9 +213,21 @@ function normalizeConfidence(value: unknown): DraftCommentConfidence {
     : "CONFIDENT";
 }
 
-function normalizeTriageRoute(value: unknown): ReviewTriageRoute {
-  if (value === "human_review" || value === "ai_sufficient") return value;
-  return "human_review";
+function parseTriage(json: Record<string, unknown>, previous?: ReviewTriageRoute) {
+  const reason = typeof json.triageReason === "string" ? json.triageReason.trim() : "";
+  const valid =
+    reason && (json.triageRoute === "human_review" || json.triageRoute === "ai_sufficient");
+  if (previous && previous !== "ai_sufficient" && json.triageRoute !== "human_review") {
+    return { triageRoute: previous, triageReason: null };
+  }
+  const triageRoute: ReviewTriageRoute =
+    valid && json.triageRoute === "ai_sufficient" ? "ai_sufficient" : "human_review";
+  return {
+    triageRoute,
+    triageReason: valid
+      ? reason
+      : "Human review required because the review did not provide a valid classification and rationale.",
+  };
 }
 
 function normalizeThreadAction(value: unknown): DraftThreadActionKind {
@@ -318,12 +341,15 @@ export function parseInitialReviewOutput(rawText: string): ParsedReviewOutput {
       ? (json.draftApproval as Record<string, unknown>)
       : null;
 
-  const triageRoute = normalizeTriageRoute(json.triageRoute);
+  const { triageRoute, triageReason } = parseTriage(json);
   const hasBlockingComments = draftComments.some((c) => c.severity !== "nit");
   const draftApproval: DraftApproval | null = rawApproval
     ? {
         eligible:
-          rawApproval.eligible === true && triageRoute === "ai_sufficient" && !hasBlockingComments,
+          rawApproval.eligible === true &&
+          rawApproval.ciVerified === true &&
+          triageRoute === "ai_sufficient" &&
+          !hasBlockingComments,
         reason: typeof rawApproval.reason === "string" ? rawApproval.reason : "",
         summaryComment:
           typeof rawApproval.summaryComment === "string" ? rawApproval.summaryComment : "",
@@ -339,10 +365,7 @@ export function parseInitialReviewOutput(rawText: string): ParsedReviewOutput {
     scopeSummary: typeof json.scopeSummary === "string" ? json.scopeSummary : "",
     skillStatus: typeof json.skillStatus === "string" ? json.skillStatus : "",
     triageRoute,
-    triageReason:
-      typeof json.triageReason === "string" && json.triageReason.trim()
-        ? json.triageReason.trim()
-        : "Defaulted to human review because structured triage output was missing.",
+    triageReason: triageReason ?? "",
     statusNote: typeof json.statusNote === "string" ? json.statusNote.trim() : "",
     draftComments,
     draftApproval,
@@ -351,7 +374,7 @@ export function parseInitialReviewOutput(rawText: string): ParsedReviewOutput {
 
 export function parseFollowUpOutput(
   rawText: string,
-  triageRoute: ReviewTriageRoute,
+  previousRoute: ReviewTriageRoute,
 ): ParsedFollowUpOutput {
   const match = JSON_FENCE_REGEX.exec(rawText);
   let json: Record<string, unknown> = {};
@@ -391,6 +414,7 @@ export function parseFollowUpOutput(
     });
   }
 
+  const { triageRoute, triageReason } = parseTriage(json, previousRoute);
   const rawApproval =
     typeof json.draftApproval === "object" && json.draftApproval !== null
       ? (json.draftApproval as Record<string, unknown>)
@@ -398,7 +422,10 @@ export function parseFollowUpOutput(
 
   const draftApproval: DraftApproval | null = rawApproval
     ? {
-        eligible: rawApproval.eligible === true && triageRoute === "ai_sufficient",
+        eligible:
+          rawApproval.eligible === true &&
+          rawApproval.ciVerified === true &&
+          triageRoute === "ai_sufficient",
         reason: typeof rawApproval.reason === "string" ? rawApproval.reason : "",
         summaryComment:
           typeof rawApproval.summaryComment === "string" ? rawApproval.summaryComment : "",
@@ -408,7 +435,8 @@ export function parseFollowUpOutput(
     : null;
 
   return {
-    triageReason: typeof json.triageReason === "string" ? json.triageReason.trim() || null : null,
+    triageRoute,
+    triageReason,
     activityNote:
       typeof json.activityNote === "string" && json.activityNote.trim()
         ? json.activityNote.trim()

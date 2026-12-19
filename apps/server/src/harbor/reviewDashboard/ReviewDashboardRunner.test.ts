@@ -86,6 +86,46 @@ describe("ReviewDashboardRunner parsing", () => {
     expect(parsed.draftApproval).toBeNull();
   });
 
+  it("requires a reason and verified CI before accepting an AI approval", () => {
+    const output = (triageReason: string, ciVerified: boolean) =>
+      [
+        "```harbor-review-json",
+        JSON.stringify({
+          triageRoute: "ai_sufficient",
+          triageReason,
+          draftApproval: { eligible: true, ciVerified },
+        }),
+        "```",
+      ].join("\n");
+    const evidence =
+      "Only empty payment destinations change. Tests reject blank keys and preserve valid routing.";
+    expect(parseInitialReviewOutput(output(" ", true)).triageRoute).toBe("human_review");
+    expect(parseInitialReviewOutput(output(evidence, false)).draftApproval?.eligible).toBe(false);
+    expect(parseInitialReviewOutput(output(evidence, true)).draftApproval?.eligible).toBe(true);
+    expect(
+      parseFollowUpOutput(output(evidence, true), "ai_sufficient").draftApproval?.eligible,
+    ).toBe(true);
+    expect(
+      parseFollowUpOutput(output(evidence, true), "human_review").draftApproval?.eligible,
+    ).toBe(false);
+  });
+
+  it("escalates a previously AI-sufficient PR when a push adds a migration", () => {
+    const output = [
+      "```harbor-review-json",
+      JSON.stringify({
+        triageRoute: "human_review",
+        triageReason: "New index on the payments table.",
+        draftApproval: { eligible: true, ciVerified: true },
+      }),
+      "```",
+    ].join("\n");
+    expect(parseFollowUpOutput(output, "ai_sufficient")).toMatchObject({
+      triageRoute: "human_review",
+      draftApproval: { eligible: false },
+    });
+  });
+
   it("extracts result text from Claude JSON envelope and parses follow-up actions", () => {
     const text = extractClaudeText(JSON.stringify({ result: "hello" }));
     expect(text).toBe("hello");
@@ -95,6 +135,7 @@ describe("ReviewDashboardRunner parsing", () => {
         "```harbor-review-json",
         JSON.stringify({
           activityNote: "Author pushed fix for payout leak.",
+          triageRoute: "human_review",
           triageReason: "Sensitive payout data.",
           draftThreadActions: [
             {
