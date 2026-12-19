@@ -20,6 +20,7 @@ const encodeUnknownJson = Schema.encodeEffect(UnknownJson);
 
 export interface GithubReviewThreadComment {
   readonly id: string;
+  readonly reviewId?: string | null;
   readonly author: string;
   readonly body: string;
   readonly createdAt: string;
@@ -27,6 +28,8 @@ export interface GithubReviewThreadComment {
 }
 
 export interface GithubReviewEntry {
+  readonly id?: string;
+  readonly body?: string;
   readonly author: string;
   readonly state: string;
   readonly submittedAt: string | null;
@@ -69,7 +72,7 @@ export interface GithubPrSnapshot {
   readonly deletions: number;
   readonly changedFiles: number;
   readonly individualRequestedReviewers: ReadonlyArray<string>;
-  readonly checks: ReadonlyArray<CheckRunSummary>;
+  readonly checks: ReadonlyArray<CheckRunSummary & { readonly runId?: string | undefined }>;
   readonly reviews: ReadonlyArray<GithubReviewEntry>;
   readonly reviewThreads: ReadonlyArray<GithubReviewThread>;
   readonly issueComments?: ReadonlyArray<GithubIssueComment>;
@@ -223,12 +226,14 @@ query($owner: String!, $name: String!, $number: Int!) {
                 nodes {
                   __typename
                   ... on CheckRun {
+                    id
                     name
                     status
                     conclusion
                     detailsUrl
                   }
                   ... on StatusContext {
+                    id
                     context
                     state
                     targetUrl
@@ -241,6 +246,8 @@ query($owner: String!, $name: String!, $number: Int!) {
       }
       reviews(last: 50) {
         nodes {
+          id
+          body
           state
           submittedAt
           author { login }
@@ -258,6 +265,7 @@ query($owner: String!, $name: String!, $number: Int!) {
           comments(first: 20) {
             nodes {
               id
+              pullRequestReview { id }
               url
               body
               createdAt
@@ -318,6 +326,7 @@ interface GraphqlPrResponse {
                 readonly contexts?: {
                   readonly nodes?: ReadonlyArray<{
                     readonly __typename?: string;
+                    readonly id?: string;
                     readonly name?: string;
                     readonly status?: string;
                     readonly conclusion?: string | null;
@@ -333,6 +342,8 @@ interface GraphqlPrResponse {
         };
         readonly reviews?: {
           readonly nodes?: ReadonlyArray<{
+            readonly id?: string;
+            readonly body?: string;
             readonly state?: string;
             readonly submittedAt?: string | null;
             readonly author?: { readonly login?: string } | null;
@@ -350,6 +361,7 @@ interface GraphqlPrResponse {
             readonly comments?: {
               readonly nodes?: ReadonlyArray<{
                 readonly id: string;
+                readonly pullRequestReview?: { readonly id: string } | null;
                 readonly url?: string | null;
                 readonly body: string;
                 readonly createdAt: string;
@@ -422,18 +434,21 @@ export const fetchPrSnapshot = Effect.fn("ReviewDashboardGithub.fetchPrSnapshot"
     .map((reviewer) => reviewer.login);
 
   const rawContexts = pr.commits?.nodes?.[0]?.commit?.statusCheckRollup?.contexts?.nodes ?? [];
-  const allChecks: Array<CheckRunSummary> = rawContexts.map((ctx) =>
+  const allChecks = rawContexts.map((ctx) =>
     ctx.__typename === "CheckRun"
       ? {
           name: ctx.name ?? "check",
+          runId: ctx.id,
           status: ctx.status ?? "UNKNOWN",
           conclusion: ctx.conclusion ?? null,
           detailsUrl: ctx.detailsUrl ?? null,
         }
       : {
           name: ctx.context ?? "status",
-          status: "COMPLETED",
-          conclusion: ctx.state ?? null,
+          runId: ctx.id,
+          status: ctx.state === "PENDING" || ctx.state === "EXPECTED" ? "IN_PROGRESS" : "COMPLETED",
+          conclusion:
+            ctx.state === "PENDING" || ctx.state === "EXPECTED" ? null : (ctx.state ?? null),
           detailsUrl: ctx.targetUrl ?? null,
         },
   );
@@ -452,6 +467,8 @@ export const fetchPrSnapshot = Effect.fn("ReviewDashboardGithub.fetchPrSnapshot"
   });
 
   const reviews: Array<GithubReviewEntry> = (pr.reviews?.nodes ?? []).map((r) => ({
+    ...(r.id ? { id: r.id } : {}),
+    ...(r.body ? { body: r.body } : {}),
     author: r.author?.login ?? "unknown",
     state: r.state ?? "COMMENTED",
     submittedAt: r.submittedAt ?? null,
@@ -466,6 +483,7 @@ export const fetchPrSnapshot = Effect.fn("ReviewDashboardGithub.fetchPrSnapshot"
     isOutdated: t.isOutdated,
     comments: (t.comments?.nodes ?? []).map((c) => ({
       id: c.id,
+      reviewId: c.pullRequestReview?.id ?? null,
       author: c.author?.login ?? "unknown",
       body: c.body,
       createdAt: c.createdAt,
@@ -527,9 +545,12 @@ interface SearchCandidate {
   readonly isDraft?: boolean;
 }
 
+const isNit = (body: string) => /^\s*nit:/iu.test(body);
+
 export function deriveViewerReviewStatus(
   snap: GithubPrSnapshot,
   viewer: string,
+  statusNotes: ReadonlyArray<string> = [],
 ): {
   readonly state: ViewerReviewState;
   readonly reviewedSha: string | null;
@@ -540,6 +561,7 @@ export function deriveViewerReviewStatus(
   readonly approvalsCount: number;
   readonly changesRequestedCount: number;
   readonly unresolvedThreads: ReadonlyArray<ViewerUnresolvedThread>;
+  readonly blockingThreadIds: ReadonlyArray<string>;
   readonly resolvedThreads: ReadonlyArray<ViewerUnresolvedThread>;
 } {
   const lowerViewer = viewer.toLowerCase();
@@ -589,7 +611,7 @@ export function deriveViewerReviewStatus(
       reviewedAt = null;
       latestTouchSha = null;
     } else if (r.state === "COMMENTED") {
-      if (state === "NONE") {
+      if (state === "NONE" || state === "COMMENTED") {
         state = "COMMENTED";
         reviewedSha = r.commitOid;
         reviewedAt = r.submittedAt;
@@ -604,13 +626,18 @@ export function deriveViewerReviewStatus(
   }
 
   const unresolvedThreads: Array<ViewerUnresolvedThread> = [];
+  const blockingThreadIds: Array<string> = [];
+  const nitReviewIds = new Set<string>();
   const resolvedThreads: Array<ViewerUnresolvedThread> = [];
   for (const thread of snap.reviewThreads) {
     if (thread.comments.length === 0) continue;
-    const anchor = authoredByViewer
-      ? thread.comments[0]
-      : thread.comments.find((c) => c.author.toLowerCase() === lowerViewer);
+    const mine = thread.comments.filter((c) => c.author.toLowerCase() === lowerViewer);
+    const anchor = authoredByViewer ? thread.comments[0] : mine[0];
     if (!anchor) continue;
+    const nitOnly = !authoredByViewer && mine.every((c) => isNit(c.body));
+    if (nitOnly) {
+      for (const c of mine) nitReviewIds.add(c.reviewId ?? c.createdAt);
+    }
     const repliesAfter = thread.comments.slice(thread.comments.indexOf(anchor) + 1);
     const latestReply = repliesAfter.at(-1) ?? null;
     const entry: ViewerUnresolvedThread = {
@@ -633,22 +660,22 @@ export function deriveViewerReviewStatus(
       }
     } else {
       unresolvedThreads.push(entry);
+      if (!nitOnly) blockingThreadIds.push(thread.id);
     }
   }
 
   const headCommitTime = snap.headCommittedAt ? Date.parse(snap.headCommittedAt) : Number.NaN;
   const issueComments = snap.issueComments ?? [];
-  const latestViewerIssueComment =
-    issueComments.filter((c) => c.author.toLowerCase() === lowerViewer).at(-1) ?? null;
+  const viewerCommentsOnHead = issueComments.filter(
+    (c) =>
+      c.author.toLowerCase() === lowerViewer &&
+      (!Number.isFinite(headCommitTime) || Date.parse(c.createdAt) >= headCommitTime),
+  );
+  const latestViewerIssueComment = viewerCommentsOnHead.at(-1);
   const viewerIssueCommentTime = latestViewerIssueComment
     ? Date.parse(latestViewerIssueComment.createdAt)
     : Number.NaN;
-  const viewerCommentedInConversationOnHead =
-    latestViewerIssueComment !== null &&
-    (!Number.isFinite(headCommitTime) ||
-      (Number.isFinite(viewerIssueCommentTime) && viewerIssueCommentTime >= headCommitTime));
-
-  if (viewerCommentedInConversationOnHead && latestViewerIssueComment) {
+  if (latestViewerIssueComment) {
     if (state === "NONE") {
       state = "COMMENTED";
       reviewedSha = snap.headSha;
@@ -683,12 +710,24 @@ export function deriveViewerReviewStatus(
     unresolvedThreads.some(
       (t) => t.latestReplyAuthor !== null && t.latestReplyAuthor.toLowerCase() !== lowerViewer,
     );
-  // Inline replies and top-level conversation comments on GitHub do not clear reviewRequests, so
-  // once the viewer has commented on the current head and no human replied afterwards, wait on author.
+  // GitHub records a COMMENTED review for inline nits, even when Harbor adds a CI status note.
+  const hasBlockingFeedback =
+    state === "CHANGES_REQUESTED" ||
+    blockingThreadIds.length > 0 ||
+    viewerCommentsOnHead.some((c) => !isNit(c.body)) ||
+    viewerReviews.some(
+      (r) =>
+        r.state === "COMMENTED" &&
+        r.commitOid === snap.headSha &&
+        !(r.body?.trim()
+          ? statusNotes.includes(r.body.trim())
+          : nitReviewIds.has(r.id ?? r.submittedAt ?? "")) &&
+        !isNit(r.body ?? ""),
+    );
   const waitingOnAuthor =
     !authoredByViewer &&
-    state !== "APPROVED" &&
     (state === "COMMENTED" || state === "CHANGES_REQUESTED") &&
+    hasBlockingFeedback &&
     latestTouchSha === snap.headSha &&
     !hasReplyFromOthers;
 
@@ -702,6 +741,7 @@ export function deriveViewerReviewStatus(
     approvalsCount,
     changesRequestedCount,
     unresolvedThreads,
+    blockingThreadIds,
     resolvedThreads,
   };
 }

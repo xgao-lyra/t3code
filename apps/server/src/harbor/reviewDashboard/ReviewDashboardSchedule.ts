@@ -1,3 +1,8 @@
+import * as Hash from "effect/Hash";
+
+import type { GithubPrSnapshot } from "./ReviewDashboardGithub.ts";
+import type { PrReviewRecord } from "./ReviewDashboardTypes.ts";
+
 const PT_FORMATTER = new Intl.DateTimeFormat("en-US", {
   timeZone: "America/Los_Angeles",
   weekday: "short",
@@ -44,4 +49,71 @@ export function pacificSyncSlot(nowMs: number): string | null {
   }
   const slotMinute = minute - (minute % 15);
   return `${year}-${month}-${day}T${String(hour).padStart(2, "0")}:${String(slotMinute).padStart(2, "0")}-PT`;
+}
+
+type ReviewSnapshot = Pick<GithubPrSnapshot, "headSha" | "reviewThreads" | "checks">;
+
+function threadSignature(t: GithubPrSnapshot["reviewThreads"][number]) {
+  return `${t.id}:${t.isResolved ? 1 : 0}:${t.comments.length}:${t.comments.at(-1)?.id ?? ""}`;
+}
+
+function checkResults(live: Pick<ReviewSnapshot, "checks">) {
+  return live.checks
+    .map((c) => `${c.name}:${c.status}:${c.conclusion ?? ""}`)
+    .toSorted()
+    .join("|");
+}
+
+export function checkSignature(live: Pick<ReviewSnapshot, "checks">) {
+  const runs = live.checks
+    .map((c) => `${c.name}:${c.runId ?? ""}:${c.detailsUrl ?? ""}`)
+    .toSorted()
+    .join("|");
+  return `${checkResults(live)}::${Hash.string(runs)}`;
+}
+
+export function reviewSignature(live: ReviewSnapshot) {
+  const threads = live.reviewThreads.map(threadSignature).toSorted().join("|");
+  return `v3::${live.headSha}::${threads}::${checkSignature(live)}`;
+}
+
+export function reviewRefreshPlan(
+  record: Pick<
+    PrReviewRecord,
+    "lastReviewedSha" | "viewerReviewedSha" | "lastFollowUpSignature" | "draftApproval"
+  >,
+  live: ReviewSnapshot,
+  viewer: string,
+) {
+  const previous = record.lastFollowUpSignature;
+  const signature = reviewSignature(live);
+  const baseline = record.lastReviewedSha ?? record.viewerReviewedSha;
+  const sameHead =
+    previous?.startsWith(`v3::${live.headSha}::`) || previous?.startsWith(`v2::${live.headSha}::`);
+  const headChanged = baseline !== null && baseline !== live.headSha && !sameHead;
+  const hasReply = live.reviewThreads.some(
+    (t) =>
+      t.comments.length > 1 &&
+      t.comments.at(-1)?.author.toLowerCase() !== viewer.toLowerCase() &&
+      t.comments.some((c) => c.author.toLowerCase() === viewer.toLowerCase()) &&
+      !previous?.includes(threadSignature(t)),
+  );
+
+  // Old snapshots recorded completed checks even when the human review still said pending.
+  const sameChecks =
+    sameHead &&
+    (previous?.startsWith("v2::")
+      ? previous.endsWith(`::${checkResults(live)}`) && record.draftApproval?.ciVerified === true
+      : previous?.endsWith(`::${checkSignature(live)}`));
+  const ciChanged = baseline !== null && !sameChecks;
+  const settled =
+    live.checks.length > 0 &&
+    live.checks.every((c) => c.status === "COMPLETED" || Boolean(c.conclusion));
+  const ciOnly = !headChanged && !hasReply;
+  return {
+    signature,
+    ciOnly,
+    ciChanged,
+    shouldVerify: previous !== signature && (!ciOnly || (ciChanged && settled)),
+  };
 }

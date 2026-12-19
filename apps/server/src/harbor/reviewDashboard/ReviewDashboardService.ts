@@ -38,6 +38,7 @@ import * as ImportedHistory from "../../orchestration-v2/importedHistory.ts";
 import { OrchestratorV2 } from "../../orchestration-v2/Orchestrator.ts";
 import * as ProviderSessionRuntime from "../../persistence/ProviderSessionRuntime.ts";
 import * as ProjectService from "../../project/ProjectService.ts";
+import { isDuplicateFeedback } from "./ReviewDashboardFeedback.ts";
 import {
   approveGithubPr,
   closeGithubPr,
@@ -56,7 +57,12 @@ import {
   runFollowUpVerification,
   runInitialCodeReview,
 } from "./ReviewDashboardRunner.ts";
-import { pacificSyncSlot } from "./ReviewDashboardSchedule.ts";
+import {
+  checkSignature,
+  pacificSyncSlot,
+  reviewRefreshPlan,
+  reviewSignature,
+} from "./ReviewDashboardSchedule.ts";
 import {
   prReviewKey,
   ReviewDashboardError,
@@ -145,23 +151,12 @@ function checksAreCleanForAutoApproval(checks: ReadonlyArray<CheckRunSummary>): 
 function selectAutoPostComments(
   draftComments: ReadonlyArray<DraftInlineComment>,
   snap: GithubPrSnapshot,
-  viewer: string,
-): {
-  readonly blocking: ReadonlyArray<DraftInlineComment>;
-  readonly nits: ReadonlyArray<DraftInlineComment>;
-} {
-  const lowerViewer = viewer.toLowerCase();
-  const existingViewerLocations = new Set<string>();
-  for (const thread of snap.reviewThreads) {
-    if (lowerViewer && thread.comments.some((c) => c.author.toLowerCase() === lowerViewer)) {
-      existingViewerLocations.add(`${thread.path}:${thread.line ?? ""}`);
-    }
-  }
+) {
   const blocking: Array<DraftInlineComment> = [];
   const nits: Array<DraftInlineComment> = [];
   for (const c of draftComments) {
     if (c.postedAt || c.body.trim().length === 0) continue;
-    if (existingViewerLocations.has(`${c.path}:${c.line}`)) continue;
+    if (isDuplicateFeedback(c, snap)) continue;
     if (c.severity === "critical" || c.severity === "medium") {
       blocking.push(c);
     } else if (c.severity === "nit" && c.confidence === "CONFIDENT" && nits.length < 3) {
@@ -210,20 +205,6 @@ function normalizeStarredAuthors(authors: ReadonlyArray<string>): ReadonlyArray<
   return normalized.toSorted((a, b) => a.localeCompare(b));
 }
 
-function computeFollowUpSignature(snap: GithubPrSnapshot): string {
-  const threadSig = snap.reviewThreads
-    .map(
-      (t) => `${t.id}:${t.isResolved ? 1 : 0}:${t.comments.length}:${t.comments.at(-1)?.id ?? ""}`,
-    )
-    .toSorted()
-    .join("|");
-  const checkSig = snap.checks
-    .map((c) => `${c.name}:${c.status}:${c.conclusion ?? ""}`)
-    .toSorted()
-    .join("|");
-  return `v2::${snap.headSha}::${threadSig}::${checkSig}`;
-}
-
 function enrichThreadActionsFromSnapshot(
   actions: ReadonlyArray<DraftThreadAction>,
   snap: GithubPrSnapshot,
@@ -251,6 +232,40 @@ function enrichThreadActionsFromSnapshot(
   });
 }
 
+function pendingAssessment(checks: ReadonlyArray<CheckRunSummary>) {
+  const pending = checks.filter((c) => c.status !== "COMPLETED" && !c.conclusion).length;
+  return {
+    eligible: false,
+    ciVerified: false,
+    summaryComment: "",
+    reason: "Waiting for an updated assessment of this commit.",
+    ciNotes:
+      checks.length === 0
+        ? "No checks reported."
+        : pending
+          ? `${pending} of ${checks.length} checks pending.`
+          : `All ${checks.length} checks finished. Results need verification.`,
+  };
+}
+
+function viewerStatusFor(snap: GithubPrSnapshot, viewer: string, existing?: PrReviewRecord) {
+  const statusNotes = (existing?.autoActions ?? []).flatMap((a) => {
+    if (a.headSha !== snap.headSha || !a.detail) return [];
+    if (a.kind === "status_note") return [a.detail.trim()];
+    // Inline review logs include the status note followed by a list of posted comments.
+    if (a.kind === "post_comments") return [a.detail.split("\n- `")[0]?.trim() ?? ""];
+    return [];
+  });
+  return deriveViewerReviewStatus(snap, viewer, statusNotes);
+}
+
+function discussionChanged(before: GithubPrSnapshot, after: GithubPrSnapshot) {
+  return (
+    after.issueComments?.at(-1)?.id !== before.issueComments?.at(-1)?.id ||
+    after.reviews.at(-1)?.id !== before.reviews.at(-1)?.id
+  );
+}
+
 function buildRecordFromSnapshot(
   snap: GithubPrSnapshot,
   existing: PrReviewRecord | undefined,
@@ -258,7 +273,7 @@ function buildRecordFromSnapshot(
   viewer?: string,
 ): PrReviewRecord {
   const key = prReviewKey(snap.repo, snap.number);
-  const viewerStatus = viewer ? deriveViewerReviewStatus(snap, viewer) : null;
+  const viewerStatus = viewer ? viewerStatusFor(snap, viewer, existing) : null;
   const viewerReviewState = viewerStatus?.state ?? existing?.viewerReviewState ?? "NONE";
   const viewerReviewedSha = viewerStatus?.reviewedSha ?? existing?.viewerReviewedSha ?? null;
   const viewerReviewedAt = viewerStatus?.reviewedAt ?? existing?.viewerReviewedAt ?? null;
@@ -275,17 +290,8 @@ function buildRecordFromSnapshot(
     viewerStatus !== null
       ? [...viewerStatus.resolvedThreads]
       : [...(existing?.viewerResolvedThreads ?? [])];
-  // A top-level status note (e.g. "taking a closer human pass" or "waiting on CI") is not
-  // feedback waiting on the author, so keep the PR in To review rather than Waiting.
-  const existingAutoActions = existing?.autoActions ?? [];
-  const onlyAutoStatusNoteOnHead =
-    viewerUnresolvedThreads.length === 0 &&
-    existingAutoActions.some((a) => a.headSha === snap.headSha && a.kind === "status_note") &&
-    !existingAutoActions.some((a) => a.headSha === snap.headSha && a.kind === "post_comments");
-  const viewerWaitingOnAuthor = onlyAutoStatusNoteOnHead
-    ? false
-    : (viewerStatus?.waitingOnAuthor ?? existing?.viewerWaitingOnAuthor ?? false);
-
+  const viewerWaitingOnAuthor =
+    viewerStatus?.waitingOnAuthor ?? existing?.viewerWaitingOnAuthor ?? false;
   const nextStatus =
     snap.state === "MERGED"
       ? "merged"
@@ -338,7 +344,12 @@ function buildRecordFromSnapshot(
       snap,
       viewer,
     ),
-    draftApproval: existing?.draftApproval ?? null,
+    draftApproval:
+      watchEnabled &&
+      existing?.draftApproval &&
+      reviewRefreshPlan(existing, snap, viewer ?? "").ciChanged
+        ? pendingAssessment(snap.checks)
+        : (existing?.draftApproval ?? null),
     checks: snap.checks,
     viewerReviewState,
     viewerReviewedSha,
@@ -664,34 +675,56 @@ const make = Effect.gen(function* () {
           const record = current.items.find((i) => i.key === key);
           if (!record || record.prState !== "OPEN") return;
 
-          const snap = yield* fetchPrSnapshot(record.repo, record.number);
+          const initial = yield* fetchPrSnapshot(record.repo, record.number);
           const viewer = yield* readGithubViewerLogin().pipe(Effect.orElseSucceed(() => ""));
           const repoProject = yield* resolveRepoProject(record.repo);
           const effectiveCwd =
             record.claudeSessionId && record.reviewCwd ? record.reviewCwd : repoProject.cwd;
           const parsed = yield* runInitialCodeReview({
-            pr: snap,
+            pr: initial,
             cwd: effectiveCwd,
             resumeSessionId: record.claudeSessionId,
           });
           const nowIso = yield* currentIso;
-          const sig = computeFollowUpSignature(snap);
-          const viewerStatus = viewer ? deriveViewerReviewStatus(snap, viewer) : null;
+          // A full review can take minutes. Check for intervening comments and pushes before posting.
+          const snap = yield* fetchPrSnapshot(record.repo, record.number);
+          if (snap.headSha !== initial.headSha) {
+            return yield* new ReviewDashboardError({
+              operation: "review.run",
+              status: 409,
+              detail:
+                "The pull request changed during review. Run Code Review again on the latest commit.",
+            });
+          }
+          const newFeedback =
+            discussionChanged(initial, snap) ||
+            snap.reviewThreads.some(
+              (t) =>
+                !initial.reviewThreads.some(
+                  (old) => t.id === old.id && t.comments.at(-1)?.id === old.comments.at(-1)?.id,
+                ),
+            );
+          const sig = newFeedback ? null : reviewSignature(initial);
+          const ciChanged = checkSignature(initial) !== checkSignature(snap);
+          const viewerStatus = viewer ? viewerStatusFor(snap, viewer, record) : null;
           const latestState = yield* Ref.get(stateRef);
           const canAutoAct =
             latestState.autoActEnabled &&
             snap.state === "OPEN" &&
+            viewerStatus !== null &&
+            viewerStatus.state !== "APPROVED" &&
             !record.authoredByViewer &&
             !record.autoReviewSkipped;
 
-          let nextDraftComments = [...parsed.draftComments];
-          let nextDraftApproval = parsed.draftApproval;
+          let nextDraftComments = parsed.draftComments.filter((c) => !isDuplicateFeedback(c, snap));
+          let nextDraftApproval =
+            ciChanged || newFeedback ? pendingAssessment(snap.checks) : parsed.draftApproval;
           let autoApproved = false;
           let activityNote = `Reviewed head ${snap.headSha.slice(0, 8)} with /code-review-xu.`;
           const newAutoActions: Array<AutoActionLogEntry> = [];
 
           if (canAutoAct) {
-            const { blocking, nits } = selectAutoPostComments(nextDraftComments, snap, viewer);
+            const { blocking, nits } = selectAutoPostComments(nextDraftComments, snap);
             const alreadyCommentedOnHead =
               viewerStatus?.reviewedSha === snap.headSha ||
               (record.autoActions ?? []).some(
@@ -699,9 +732,12 @@ const make = Effect.gen(function* () {
                   a.headSha === snap.headSha &&
                   (a.kind === "post_comments" || a.kind === "status_note" || a.kind === "approve"),
               );
-            const statusNote =
-              parsed.statusNote || buildFallbackStatusNote(parsed.triageRoute, snap.checks);
-            const hasAnyBlockingDraft = nextDraftComments.some(
+            const statusNote = newFeedback
+              ? "I’ll take another look at the latest feedback on this commit."
+              : ciChanged
+                ? "I’ll take another look at the updated checks on this commit."
+                : parsed.statusNote || buildFallbackStatusNote(parsed.triageRoute, snap.checks);
+            const hasAnyBlockingDraft = parsed.draftComments.some(
               (c) => !c.postedAt && (c.severity === "critical" || c.severity === "medium"),
             );
             const approvalSummary = (nextDraftApproval?.summaryComment ?? "").trim();
@@ -709,8 +745,9 @@ const make = Effect.gen(function* () {
               parsed.triageRoute === "ai_sufficient" &&
               blocking.length === 0 &&
               !hasAnyBlockingDraft &&
-              viewerStatus?.state !== "APPROVED" &&
-              (viewerStatus?.unresolvedThreads.length ?? 0) === 0 &&
+              viewerStatus.state !== "CHANGES_REQUESTED" &&
+              !viewerStatus.waitingOnAuthor &&
+              viewerStatus.blockingThreadIds.length === 0 &&
               nextDraftApproval?.eligible === true &&
               nextDraftApproval.ciVerified === true &&
               checksAreCleanForAutoApproval(snap.checks) &&
@@ -754,8 +791,7 @@ const make = Effect.gen(function* () {
               }
             } else if (blocking.length > 0 || nits.length > 0) {
               const toPost = [...blocking, ...nits];
-              const summaryBody =
-                blocking.length === 0 && !alreadyCommentedOnHead ? statusNote : "";
+              const summaryBody = !hasAnyBlockingDraft && !alreadyCommentedOnHead ? statusNote : "";
               const postedId = yield* postPrInlineReview({
                 repo: snap.repo,
                 number: snap.number,
@@ -784,7 +820,15 @@ const make = Effect.gen(function* () {
                   ].join("\n"),
                 });
               }
-            } else if (!alreadyCommentedOnHead && viewerStatus?.state !== "APPROVED") {
+            } else if (
+              !alreadyCommentedOnHead &&
+              !hasAnyBlockingDraft &&
+              !snap.reviews.some(
+                (r) =>
+                  r.author.toLowerCase() === viewer.toLowerCase() &&
+                  r.body?.trim() === statusNote.trim(),
+              )
+            ) {
               const postedId = yield* postPrInlineReview({
                 repo: snap.repo,
                 number: snap.number,
@@ -902,8 +946,8 @@ const make = Effect.gen(function* () {
   const executeFollowUpNow = Effect.fn("ReviewDashboardService.executeFollowUpNow")(function* (
     key: string,
     viewer: string,
-    live: GithubPrSnapshot,
-    nextSig: string,
+    snapshot: GithubPrSnapshot,
+    plan: ReturnType<typeof reviewRefreshPlan>,
   ) {
     yield* reviewSemaphore
       .withPermit(
@@ -930,38 +974,57 @@ const make = Effect.gen(function* () {
           }
 
           const nowIso = yield* currentIso;
-          const reviewerThreads = live.reviewThreads.filter((t) =>
+          const reviewerThreads = snapshot.reviewThreads.filter((t) =>
             t.comments.some((c) => c.author.toLowerCase() === viewer.toLowerCase()),
           );
           const cwd = record.reviewCwd ?? (yield* resolveRepoCwd(record.repo));
           const followUp = yield* runFollowUpVerification({
-            pr: live,
+            pr: snapshot,
             viewer,
             triageRoute: record.triageRoute,
             previousSha: record.lastReviewedSha,
-            threads: reviewerThreads,
+            ciOnly: plan.ciOnly,
+            triageReason: record.triageReason,
             cwd,
             resumeSessionId: record.claudeSessionId,
           }).pipe(Effect.option);
 
-          if (followUp._tag === "None") {
+          if (followUp._tag === "None" || (plan.ciOnly && !followUp.value.draftApproval)) {
             yield* updateRecord(key, (prev) => ({
-              ...buildRecordFromSnapshot(live, prev, nowIso, viewer),
+              ...prev,
               lastCheckedAt: nowIso,
-              lastFollowUpSignature: nextSig,
             }));
             return;
           }
 
+          const refreshed = yield* fetchPrSnapshot(record.repo, record.number).pipe(Effect.option);
+          if (refreshed._tag === "None") return;
+          const live = refreshed.value;
+          const viewerStatus = viewerStatusFor(live, viewer, record);
+          if (
+            live.state !== "OPEN" ||
+            viewerStatus.state === "APPROVED" ||
+            reviewSignature(live) !== plan.signature ||
+            discussionChanged(snapshot, live)
+          ) {
+            yield* updateRecord(key, (prev) => buildRecordFromSnapshot(live, prev, nowIso, viewer));
+            return;
+          }
           const latestState = yield* Ref.get(stateRef);
-          const canAutoAct = latestState.autoActEnabled && live.state === "OPEN";
+          const canAutoAct =
+            latestState.autoActEnabled &&
+            latestState.items.some((item) => item.key === key && item.watchEnabled);
 
           let nextThreadActions = enrichThreadActionsFromSnapshot(
-            followUp.value.draftThreadActions,
+            plan.ciOnly
+              ? record.draftThreadActions
+              : followUp.value.draftThreadActions.filter((action) =>
+                  reviewerThreads.some((t) => t.id === action.threadId),
+                ),
             live,
             viewer,
           );
-          let nextDraftApproval = followUp.value.draftApproval ?? record.draftApproval;
+          let nextDraftApproval = followUp.value.draftApproval;
           let autoApproved = false;
           let activityNote = followUp.value.activityNote;
           const newAutoActions: Array<AutoActionLogEntry> = [];
@@ -971,8 +1034,15 @@ const make = Effect.gen(function* () {
           if (canAutoAct) {
             let blockingActionTaken = false;
             const updatedActions: Array<DraftThreadAction> = [];
-            for (const action of nextThreadActions) {
-              const replyText = action.draftReply?.trim() ?? "";
+            for (const action of plan.ciOnly ? [] : nextThreadActions) {
+              const reply = action.draftReply?.trim() ?? "";
+              const thread = live.reviewThreads.find((t) => t.id === action.threadId);
+              const replyText =
+                reply &&
+                thread &&
+                isDuplicateFeedback({ path: thread.path, line: thread.line, body: reply }, live)
+                  ? ""
+                  : reply;
               const skipAlreadyResolved =
                 action.proposedAction === "resolve" && action.isResolved === true;
               const skipAlreadyUnresolved =
@@ -1026,12 +1096,9 @@ const make = Effect.gen(function* () {
                 updatedActions.push(action);
               }
             }
-            nextThreadActions = updatedActions;
+            if (!plan.ciOnly) nextThreadActions = updatedActions;
 
-            const viewerStatus = deriveViewerReviewStatus(live, viewer);
-            const remainingUnresolved = new Set(
-              viewerStatus.unresolvedThreads.map((t) => t.threadId),
-            );
+            const remainingUnresolved = new Set(viewerStatus.blockingThreadIds);
             for (const tid of resolvedThreadIds) remainingUnresolved.delete(tid);
             for (const tid of unresolvedThreadIds) remainingUnresolved.add(tid);
 
@@ -1040,13 +1107,15 @@ const make = Effect.gen(function* () {
               record.triageRoute === "ai_sufficient" &&
               !blockingActionTaken &&
               remainingUnresolved.size === 0 &&
-              viewerStatus.state !== "APPROVED" &&
+              (!viewerStatus.waitingOnAuthor || resolvedThreadIds.size > 0) &&
+              viewerStatus.state !== "CHANGES_REQUESTED" &&
+              !record.draftComments.some((c) => !c.postedAt && c.severity !== "nit") &&
               nextDraftApproval?.eligible === true &&
               nextDraftApproval.ciVerified === true &&
               checksAreCleanForAutoApproval(live.checks) &&
               approvalSummary.length > 0;
             if (eligibleToApprove && nextDraftApproval) {
-              const { nits } = selectAutoPostComments(record.draftComments, live, viewer);
+              const { nits } = selectAutoPostComments(record.draftComments, live);
               const approved = yield* approveGithubPr({
                 repo: live.repo,
                 number: live.number,
@@ -1090,9 +1159,10 @@ const make = Effect.gen(function* () {
               claudeModel: followUp.value.claudeModel ?? prev.claudeModel ?? null,
               reviewCwd: prev.reviewCwd ?? cwd,
               draftThreadActions: nextThreadActions,
+              triageReason: followUp.value.triageReason ?? base.triageReason,
               draftApproval: nextDraftApproval,
               lastCheckedAt: nowIso,
-              lastFollowUpSignature: nextSig,
+              lastFollowUpSignature: plan.signature,
               lastActivityNote: activityNote,
               autoActions: [...(prev.autoActions ?? []), ...newAutoActions],
             };
@@ -1117,7 +1187,7 @@ const make = Effect.gen(function* () {
     key: string,
     viewer: string,
     live: GithubPrSnapshot,
-    nextSig: string,
+    plan: ReturnType<typeof reviewRefreshPlan>,
   ) {
     const enqueued = yield* Ref.modify(stateRef, (s) => {
       if (s.activeRunKeys.includes(key) || s.queuedRunKeys.includes(key) || runFibers.has(key)) {
@@ -1144,7 +1214,7 @@ const make = Effect.gen(function* () {
     });
     if (!enqueued) return;
     const fiber = yield* Effect.forkDetach(
-      provideRuntime(executeFollowUpNow(key, viewer, live, nextSig)),
+      provideRuntime(executeFollowUpNow(key, viewer, live, plan)),
     );
     runFibers.set(key, fiber);
   });
@@ -1190,8 +1260,13 @@ const make = Effect.gen(function* () {
       return;
     }
 
-    const nextSig = computeFollowUpSignature(live);
-    const liveViewerStatus = deriveViewerReviewStatus(live, viewer);
+    const plan = reviewRefreshPlan(record, live, viewer);
+    const nextSig = plan.signature;
+    const liveViewerStatus = viewerStatusFor(live, viewer, record);
+    if (liveViewerStatus.state === "APPROVED") {
+      yield* updateRecord(key, (prev) => buildRecordFromSnapshot(live, prev, nowIso, viewer));
+      return;
+    }
     const hasUnpostedBlocking = record.draftComments.some(
       (c) => !c.postedAt && (c.severity === "critical" || c.severity === "medium"),
     );
@@ -1200,8 +1275,11 @@ const make = Effect.gen(function* () {
       record.triageRoute === "ai_sufficient" &&
       record.lastReviewedSha === live.headSha &&
       !hasUnpostedBlocking &&
-      liveViewerStatus.state !== "APPROVED" &&
-      liveViewerStatus.unresolvedThreads.length === 0 &&
+      liveViewerStatus.state !== "CHANGES_REQUESTED" &&
+      !liveViewerStatus.waitingOnAuthor &&
+      liveViewerStatus.blockingThreadIds.length === 0 &&
+      !plan.ciChanged &&
+      !plan.shouldVerify &&
       record.draftApproval?.eligible === true &&
       record.draftApproval.ciVerified === true &&
       !record.draftApproval.approvedAt &&
@@ -1210,7 +1288,7 @@ const make = Effect.gen(function* () {
 
     if (readyForImmediateAutoApprove && record.draftApproval) {
       const approvalSummary = record.draftApproval.summaryComment.trim();
-      const { nits } = selectAutoPostComments(record.draftComments, live, viewer);
+      const { nits } = selectAutoPostComments(record.draftComments, live);
       const approved = yield* approveGithubPr({
         repo: live.repo,
         number: live.number,
@@ -1261,26 +1339,7 @@ const make = Effect.gen(function* () {
       return;
     }
 
-    const reviewerThreads = live.reviewThreads.filter((t) =>
-      t.comments.some((c) => c.author.toLowerCase() === viewer.toLowerCase()),
-    );
-    const baselineSha = record.lastReviewedSha ?? record.viewerReviewedSha;
-    const headChanged = baselineSha !== null && live.headSha !== baselineSha;
-    const hasReplies = reviewerThreads.some((t) => t.comments.length > 1);
-    const waitingForCiOnAiSufficient =
-      record.triageRoute === "ai_sufficient" &&
-      record.lastReviewedSha === live.headSha &&
-      record.draftApproval?.ciVerified !== true &&
-      !record.draftApproval?.approvedAt &&
-      record.draftComments.every((c) => Boolean(c.postedAt) || c.severity === "nit");
-    const checksNowCompleted =
-      live.checks.length > 0 &&
-      live.checks.every(
-        (c) => c.status.toUpperCase() === "COMPLETED" || (c.conclusion ?? "").trim().length > 0,
-      );
-    const ciReadyForRecheck = waitingForCiOnAiSufficient && checksNowCompleted;
-
-    if (!headChanged && !hasReplies && !ciReadyForRecheck) {
+    if (!plan.shouldVerify) {
       yield* updateRecord(key, (prev) => ({
         ...buildRecordFromSnapshot(live, prev, nowIso, viewer),
         lastCheckedAt: nowIso,
@@ -1289,7 +1348,7 @@ const make = Effect.gen(function* () {
       return;
     }
 
-    yield* enqueueFollowUpFiber(key, viewer, live, nextSig);
+    yield* enqueueFollowUpFiber(key, viewer, live, plan);
   });
 
   const scheduleWatchedWork = Effect.fn("ReviewDashboardService.scheduleWatchedWork")(function* (
@@ -1644,6 +1703,18 @@ const make = Effect.gen(function* () {
         });
       }
 
+      const live = yield* fetchPrSnapshot(record.repo, record.number);
+      if (
+        live.headSha !== (record.lastReviewedSha ?? record.headSha) ||
+        selected.some((c) => isDuplicateFeedback(c, live))
+      ) {
+        return yield* new ReviewDashboardError({
+          operation: "review.postComments",
+          status: 409,
+          detail:
+            "The commit changed or the selected feedback is already on GitHub. Refresh and check the selected comments before posting.",
+        });
+      }
       const reviewId = yield* postPrInlineReview({
         repo: record.repo,
         number: record.number,

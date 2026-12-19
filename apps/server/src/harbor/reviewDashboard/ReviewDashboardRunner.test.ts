@@ -1,12 +1,13 @@
 import { describe, expect, it } from "vite-plus/test";
 
+import { formatExistingFeedback, isDuplicateFeedback } from "./ReviewDashboardFeedback.ts";
 import { deriveViewerReviewStatus, type GithubPrSnapshot } from "./ReviewDashboardGithub.ts";
 import {
   extractClaudeText,
   parseFollowUpOutput,
   parseInitialReviewOutput,
 } from "./ReviewDashboardRunner.ts";
-import { pacificSyncSlot } from "./ReviewDashboardSchedule.ts";
+import { pacificSyncSlot, reviewRefreshPlan, reviewSignature } from "./ReviewDashboardSchedule.ts";
 
 describe("ReviewDashboardRunner parsing", () => {
   it("extracts report markdown, keeps critical/medium and confident nits, and enforces approval guardrails", () => {
@@ -94,6 +95,7 @@ describe("ReviewDashboardRunner parsing", () => {
         "```harbor-review-json",
         JSON.stringify({
           activityNote: "Author pushed fix for payout leak.",
+          triageReason: "Sensitive payout data.",
           draftThreadActions: [
             {
               threadId: "PRRT_123",
@@ -122,6 +124,8 @@ describe("ReviewDashboardRunner parsing", () => {
     expect(followUp.draftThreadActions[0]?.proposedAction).toBe("resolve");
     // Human review PRs must never become AI-auto-approval eligible.
     expect(followUp.draftApproval?.eligible).toBe(false);
+    expect(followUp.draftApproval?.ciVerified).toBe(true);
+    expect(followUp.triageReason).toBe("Sensitive payout data.");
   });
 });
 
@@ -439,4 +443,195 @@ describe("deriveViewerReviewStatus", () => {
     );
     expect(afterNewCommit.waitingOnAuthor).toBe(false);
   });
+
+  it("keeps nit-only reviews actionable without hiding other feedback on the same commit", () => {
+    const author = "reviewer";
+    const createdAt = "2026-12-18T14:00:00Z";
+    const review = {
+      id: "review-1",
+      author,
+      state: "COMMENTED",
+      submittedAt: createdAt,
+      commitOid: "head",
+      body: "Waiting for the build to finish before approving.",
+    };
+    const nit = {
+      id: "nit",
+      reviewId: review.id,
+      author,
+      body: "Nit: use a clearer name.",
+      createdAt,
+      url: null,
+    };
+    const thread = {
+      id: "thread-1",
+      path: "file.py",
+      line: 5,
+      isResolved: false,
+      isOutdated: false,
+      comments: [nit],
+    };
+    const snap: GithubPrSnapshot = {
+      repo: "acme/app",
+      number: 1,
+      url: "https://github.com/acme/app/pull/1",
+      title: "Update a helper",
+      author: "contributor",
+      isDraft: false,
+      state: "OPEN",
+      headSha: review.commitOid,
+      baseBranch: "main",
+      createdAt,
+      updatedAt: createdAt,
+      additions: 2,
+      deletions: 1,
+      changedFiles: 1,
+      individualRequestedReviewers: [],
+      checks: [],
+      reviews: [review],
+      reviewThreads: [thread],
+    };
+    const status = (changes: Partial<GithubPrSnapshot>) =>
+      deriveViewerReviewStatus({ ...snap, ...changes }, author, [review.body]);
+
+    expect(status({})).toMatchObject({
+      state: "COMMENTED",
+      waitingOnAuthor: false,
+      blockingThreadIds: [],
+      unresolvedThreads: [{ threadId: thread.id }],
+    });
+    expect(status({ reviews: [{ ...review, body: "" }] }).waitingOnAuthor).toBe(false);
+    const blocker = { ...nit, id: "blocker", body: "Please handle the error." };
+    expect(status({ reviews: [{ ...review, body: blocker.body }] }).waitingOnAuthor).toBe(true);
+    expect(
+      status({
+        reviewThreads: [thread, { ...thread, id: "thread-2", comments: [blocker] }],
+      }),
+    ).toMatchObject({ waitingOnAuthor: true, blockingThreadIds: ["thread-2"] });
+    expect(status({ reviewThreads: [{ ...thread, comments: [nit, blocker] }] })).toMatchObject({
+      waitingOnAuthor: true,
+      blockingThreadIds: [thread.id],
+    });
+    expect(status({ reviews: [{ ...review, state: "CHANGES_REQUESTED" }] }).waitingOnAuthor).toBe(
+      true,
+    );
+    expect(status({ issueComments: [{ ...blocker, isBot: false }] }).waitingOnAuthor).toBe(true);
+    expect(
+      status({ reviews: [review, { ...review, id: "other", body: blocker.body }] }).waitingOnAuthor,
+    ).toBe(true);
+  });
+});
+
+describe("review refresh decisions", () => {
+  const completed = {
+    name: "tests",
+    status: "COMPLETED",
+    conclusion: "SUCCESS",
+    detailsUrl: null,
+    runId: "first",
+  };
+  const live = { headSha: "abc", reviewThreads: [], checks: [completed] };
+  const record = {
+    lastReviewedSha: "abc",
+    viewerReviewedSha: null,
+    lastFollowUpSignature: "v2::abc::::tests:COMPLETED:SUCCESS",
+    draftApproval: {
+      eligible: false,
+      ciVerified: false,
+      ciNotes: "Pending",
+      summaryComment: "",
+      reason: "Human review",
+    },
+  };
+
+  it("repairs a stale assessment once even when the saved checks are already green", () => {
+    const plan = reviewRefreshPlan(record, live, "me");
+    expect(plan).toMatchObject({ ciOnly: true, shouldVerify: true });
+    expect(
+      reviewRefreshPlan({ ...record, lastFollowUpSignature: plan.signature }, live, "me")
+        .shouldVerify,
+    ).toBe(false);
+    expect(
+      reviewRefreshPlan(
+        { ...record, draftApproval: { ...record.draftApproval, ciVerified: true } },
+        live,
+        "me",
+      ).shouldVerify,
+    ).toBe(false);
+  });
+
+  it("clears a previous pass on rerun and rechecks settled failures and new runs on the same commit", () => {
+    const verified = {
+      ...record,
+      lastFollowUpSignature: reviewSignature(live),
+      draftApproval: { ...record.draftApproval, ciVerified: true, eligible: true },
+    };
+    const running = reviewRefreshPlan(
+      verified,
+      { ...live, checks: [{ ...completed, status: "IN_PROGRESS", conclusion: null }] },
+      "me",
+    );
+    expect(running).toMatchObject({ ciChanged: true, shouldVerify: false });
+    expect(
+      reviewRefreshPlan({ ...verified, lastFollowUpSignature: running.signature }, live, "me"),
+    ).toMatchObject({ ciOnly: true, shouldVerify: true });
+    for (const check of [
+      { ...completed, conclusion: "FAILURE" },
+      { ...completed, runId: "second" },
+    ]) {
+      expect(reviewRefreshPlan(verified, { ...live, checks: [check] }, "me")).toMatchObject({
+        ciOnly: true,
+        shouldVerify: true,
+      });
+    }
+    const next = { ...live, headSha: "new" };
+    const pushed = reviewRefreshPlan(verified, next, "me");
+    expect(pushed).toMatchObject({ ciOnly: false, shouldVerify: true });
+    expect(
+      reviewRefreshPlan(
+        { ...verified, lastFollowUpSignature: pushed.signature },
+        { ...next, checks: [{ ...completed, runId: "second" }] },
+        "me",
+      ),
+    ).toMatchObject({ ciOnly: true, shouldVerify: true });
+  });
+});
+
+it("checks bots and humans for duplicates without hiding distinct feedback on the same line", () => {
+  const draft = {
+    path: "app.py",
+    line: 22,
+    body: "Nit: `load_items` raises `AuthError` on 401, which results in a 500.",
+  };
+  const comment = {
+    author: "checks[bot]",
+    id: "c",
+    url: null,
+    createdAt: "2026-12-18T16:00:00Z",
+    body: "[HIGH] Unhandled `AuthError` from `load_items()` turns a 401 into a 500.",
+  };
+  const thread = {
+    path: draft.path,
+    line: draft.line,
+    id: "t",
+    isResolved: false,
+    isOutdated: false,
+    comments: [comment],
+  };
+  const pr = { reviewThreads: [thread], reviews: [] };
+  expect(formatExistingFeedback(pr)).toContain(comment.author);
+  expect(isDuplicateFeedback(draft, pr)).toBe(true);
+  expect(
+    isDuplicateFeedback({ ...draft, body: "Nit: avoid calling `load_items` twice." }, pr),
+  ).toBe(false);
+  const human = { ...comment, author: "person", body: draft.body, isBot: false };
+  expect(
+    isDuplicateFeedback(draft, { reviews: [], reviewThreads: [], issueComments: [human] }),
+  ).toBe(true);
+  expect(
+    isDuplicateFeedback(draft, {
+      reviews: [{ ...human, submittedAt: comment.createdAt, commitOid: "abc", state: "COMMENTED" }],
+      reviewThreads: [],
+    }),
+  ).toBe(true);
 });
