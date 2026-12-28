@@ -1,20 +1,17 @@
 import * as NodeOS from "node:os";
 
+import { CommandId, EventId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { DEFAULT_MODEL, DEFAULT_MODEL_BY_PROVIDER } from "@t3tools/contracts/model";
+import type {
+  OrchestrationV2AppThread,
+  OrchestrationV2DomainEvent,
+  OrchestrationV2ProviderThread,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import {
-  CommandId,
-  DEFAULT_MODEL,
-  DEFAULT_MODEL_BY_PROVIDER,
   DEFAULT_PROVIDER_INTERACTION_MODE,
   DEFAULT_RUNTIME_MODE,
-  EventId,
-  ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  ThreadId,
-  type OrchestrationV2AppThread,
-  type OrchestrationV2DomainEvent,
-  type OrchestrationV2ProviderThread,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/providerPolicy";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -30,7 +27,7 @@ import * as Ref from "effect/Ref";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
-import { ChildProcessSpawner } from "effect/process";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as ServerConfig from "../../config.ts";
 import * as EventSink from "../../orchestration-v2/EventSink.ts";
@@ -2269,20 +2266,17 @@ const make = Effect.gen(function* () {
       );
 
       yield* runtimes
-        .upsert(
-          {
-            threadId,
-            providerName: driver,
-            providerInstanceId,
-            adapterKey: driver,
-            runtimeMode: DEFAULT_RUNTIME_MODE,
-            status: "stopped",
-            lastSeenAt: nowIso,
-            resumeCursor: { threadId, resume: sessionId },
-            runtimePayload: { cwd: record.reviewCwd ?? targetProject.workspaceRoot },
-          },
-          { onConflict: "ignore" },
-        )
+        .upsert({
+          threadId,
+          providerName: driver,
+          providerInstanceId,
+          adapterKey: driver,
+          runtimeMode: DEFAULT_RUNTIME_MODE,
+          status: "stopped",
+          lastSeenAt: nowIso,
+          resumeCursor: { threadId, resume: sessionId },
+          runtimePayload: { cwd: record.reviewCwd ?? targetProject.workspaceRoot },
+        })
         .pipe(Effect.ignore);
 
       yield* updateRecord(input.key, (prev) => ({

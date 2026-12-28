@@ -4,10 +4,12 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NetService from "@t3tools/shared/Net";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as References from "effect/References";
 import * as Runtime from "effect/Runtime";
-import { Argument, Command } from "effect/cli";
+import * as Argument from "effect/cli/Argument";
+import * as Command from "effect/cli/Command";
 import * as CliError from "effect/cli/CliError";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 
@@ -30,8 +32,14 @@ import type { sshHelperCommand } from "./cli/sshHelper.ts";
 import type { themeCommand } from "./cli/theme.ts";
 import type { threadCommand } from "./cli/thread.ts";
 import type { traceCommand } from "./cli/trace.ts";
+import type { usageCommand } from "./cli/usage.ts";
 import type { workflowCommand } from "./cli/workflow.ts";
-import { extendConnectionAttemptTimeout, keepOutboundFetchOnHttp1 } from "./outboundHttp.ts";
+import { isServerRunning } from "./cli/serverStop.ts";
+import {
+  extendConnectionAttemptTimeout,
+  keepOutboundFetchOnHttp1,
+  trustSystemCertificates,
+} from "./outboundHttp.ts";
 
 const layerCliRuntime = Layer.mergeAll(
   NodeServices.layer,
@@ -101,6 +109,7 @@ type LoadedCliSubcommand =
   | typeof browserCommand
   | typeof projectCommand
   | typeof threadCommand
+  | typeof usageCommand
   | typeof workflowCommand
   | typeof claudeHistoryCommand
   | typeof speechWorkerCommand
@@ -189,6 +198,11 @@ function makeSubcommandEntries(): ReadonlyArray<CliSubcommand | LazySubcommandDe
       name: "thread",
       description: "Start, message, and read threads on the running server.",
       load: () => import("./cli/thread.ts").then((m) => m.threadCommand),
+    },
+    {
+      name: "usage",
+      description: "Read usage and subscription limits as JSON from the running local server.",
+      load: () => import("./cli/usage.ts").then((m) => m.usageCommand),
     },
     {
       name: "workflow",
@@ -282,6 +296,8 @@ async function buildCli({
       ),
     ),
     Command.withSubcommands(subcommands),
+    // Scripts read a command's result from stdout. runServerCommand switches this back.
+    Command.provideSync(References.LogToStderr, true),
   );
 }
 
@@ -300,7 +316,15 @@ export const runCliWith = (args: ReadonlyArray<string>, options?: { readonly ver
 export function runCli() {
   extendConnectionAttemptTimeout();
   keepOutboundFetchOnHttp1();
+  trustSystemCertificates();
   const args = process.argv.slice(2);
+  // runMain treats SIGTERM like Ctrl-C and exits 130; a supervisor stopping the server is a clean exit.
+  let terminated = false;
+  const onSigterm = () => {
+    terminated = true;
+  };
+  process.on("SIGTERM", onSigterm);
+
   makeCli({ args }).pipe(
     Effect.flatMap((command) => Command.run(command, { version: packageJson.version })),
     Effect.scoped,
@@ -311,6 +335,20 @@ export function runCli() {
         ? Effect.void
         : Effect.logError(cause).pipe(Effect.provideService(References.LogToStderr, true)),
     ),
-    NodeRuntime.runMain({ disableErrorReporting: true }),
+    NodeRuntime.runMain({
+      disableErrorReporting: true,
+      teardown: (exit, onExit) => {
+        process.removeListener("SIGTERM", onSigterm);
+        if (
+          terminated &&
+          isServerRunning() &&
+          Exit.isFailure(exit) &&
+          Cause.hasInterruptsOnly(exit.cause)
+        ) {
+          return onExit(0);
+        }
+        return Runtime.defaultTeardown(exit, onExit);
+      },
+    }),
   );
 }

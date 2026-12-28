@@ -21,7 +21,6 @@ describe("hostedPairing", () => {
       label: "",
     });
   });
-
   it.each(["https://my-mac.example.test", "http://192.168.1.11:39831"])(
     "keeps prompt and thread links on %s even when built with a hosted URL",
     (origin) => {

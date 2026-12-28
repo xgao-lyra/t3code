@@ -18,7 +18,7 @@ import * as Schema from "effect/Schema";
 import {
   DesktopBackendBootstrap,
   type DesktopBackendBootstrap as DesktopBackendBootstrapValue,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/desktopBootstrap";
 import * as NetService from "@t3tools/shared/Net";
 import { DEFAULT_SIGNAL_EXPORT } from "@t3tools/shared/observability";
 import * as OtelEnvironment from "@t3tools/shared/otelEnvironment";
@@ -444,6 +444,7 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
         baseDir,
         ...derivedPaths,
         host: "127.0.0.1",
+        loopbackByDefault: true,
         staticDir: resolved.staticDir,
         devUrl: undefined,
         noBrowser: true,
@@ -498,6 +499,71 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
       expect(config.host).toBe("127.0.0.1");
       expect(selected).toEqual(["127.0.0.1"]);
       expect(resolveLocalOrigin(config.host, config.port)).toBe("http://127.0.0.1:50123");
+    }),
+  );
+
+  it.effect("binds, selects a port for and announces an unwrapped bracketed IPv6 host", () =>
+    Effect.gen(function* () {
+      const baseDir = yield* FileSystem.FileSystem.pipe(
+        Effect.flatMap((fs) => fs.makeTempDirectoryScoped({ prefix: "t3-cli-ipv6-host-" })),
+      );
+      const cases: ReadonlyArray<readonly [string, string]> = [
+        ["[::1]", "::1"],
+        ["[::]", "::"],
+      ];
+      for (const [input, expected] of cases) {
+        const selected: Array<string | undefined> = [];
+        const config = yield* resolveServerConfig(
+          { ...minimalWebFlags(baseDir), port: Option.none(), host: Option.some(input) },
+          Option.none(),
+          {
+            selectAutomaticPort: (_preferred, host) =>
+              Effect.sync(() => {
+                selected.push(host);
+                return 50_123;
+              }),
+          },
+        ).pipe(
+          Effect.provide(
+            Layer.merge(
+              NetService.layer,
+              ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} })),
+            ),
+          ),
+        );
+        expect(config.host).toBe(expected);
+        expect(selected).toEqual([expected]);
+      }
+      expect(resolveLocalOrigin("::1", 50_123)).toBe("http://[::1]:50123");
+    }),
+  );
+  it.effect("reads env log levels in the spellings --log-level accepts", () =>
+    Effect.gen(function* () {
+      const baseDir = yield* FileSystem.FileSystem.pipe(
+        Effect.flatMap((fs) => fs.makeTempDirectoryScoped({ prefix: "t3-cli-log-level-" })),
+      );
+      const resolveLevels = (env: Record<string, string>) =>
+        resolveServerConfig(minimalWebFlags(baseDir), Option.none()).pipe(
+          Effect.map((config) => [config.logLevel, config.traceMinLevel] as const),
+          Effect.provide(
+            Layer.merge(NetService.layer, ConfigProvider.layer(ConfigProvider.fromEnv({ env }))),
+          ),
+        );
+
+      for (const [value, level] of [
+        ["debug", "Debug"],
+        ["Debug", "Debug"],
+        ["WARN", "Warn"],
+        ["warning", "Warn"],
+        [" trace ", "Trace"],
+      ] as const) {
+        expect(
+          yield* resolveLevels({ T3CODE_LOG_LEVEL: value, T3CODE_TRACE_MIN_LEVEL: value }),
+        ).toEqual([level, level]);
+      }
+
+      const error = yield* resolveLevels({ T3CODE_LOG_LEVEL: "bogus" }).pipe(Effect.flip);
+      expect(String(error)).toContain("Invalid log level. Use one of:");
     }),
   );
 
@@ -612,12 +678,15 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
           { ...minimalWebFlags(baseDir), lan: Option.fromUndefinedOr(input.lan) },
           Option.none(),
         ).pipe(
-          Effect.map(({ host, privateNetworkOnly, tailscaleServeEnabled, devUrl }) => ({
-            host,
-            privateNetworkOnly,
-            tailscaleServeEnabled,
-            devUrl,
-          })),
+          Effect.map(
+            ({ host, privateNetworkOnly, loopbackByDefault, tailscaleServeEnabled, devUrl }) => ({
+              host,
+              privateNetworkOnly,
+              loopbackByDefault,
+              tailscaleServeEnabled,
+              devUrl,
+            }),
+          ),
           Effect.provide(
             Layer.mergeAll(
               ConfigProvider.layer(ConfigProvider.fromEnv({ env: input.env ?? {} })),
@@ -641,6 +710,7 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
       const local = {
         host: "127.0.0.1",
         privateNetworkOnly: undefined,
+        loopbackByDefault: true,
         tailscaleServeEnabled: false,
         devUrl: undefined,
       };
@@ -660,6 +730,7 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
         ...local,
         host: "0.0.0.0",
         privateNetworkOnly: true,
+        loopbackByDefault: undefined,
       });
     }),
   );

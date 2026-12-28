@@ -6,11 +6,9 @@ import {
   feedbackTraceLines,
   feedbackTraceSummary,
 } from "@t3tools/client-runtime/feedback-request";
-import type {
-  AgentFeedbackPreview,
-  EnvironmentId,
-  OrchestrationV2ProjectedTurnItem,
-} from "@t3tools/contracts";
+import type { AgentFeedbackPreview } from "@t3tools/contracts/agentFeedback";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ProjectedTurnItem } from "@t3tools/contracts/orchestrationV2";
 import { CheckIcon, ChevronDownIcon, LockIcon, MinusIcon } from "lucide-react";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
 import { WorkLogButton } from "./WorkLog";
